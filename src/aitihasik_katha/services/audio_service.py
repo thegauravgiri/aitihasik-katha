@@ -7,6 +7,7 @@ from google.cloud import texttospeech
 from moviepy import AudioFileClip
 from ..core.logging import get_logger
 from ..core.settings import settings
+from ..utils.nepali import expand_nepali_abbreviations
 from ..utils.retry import retry
 
 
@@ -57,7 +58,8 @@ def generate_audio(text: str, output_path: str) -> str:
     settings.require("AUDIO_MODEL")
     voice_prompt = random.choice(VOICE_PROMPTS)
     logger.info("Using voice prompt: %s", voice_prompt)
-    synthesis_input = texttospeech.SynthesisInput(text=text, prompt=voice_prompt)
+    tts_text = expand_nepali_abbreviations(text)
+    synthesis_input = texttospeech.SynthesisInput(text=tts_text, prompt=voice_prompt)
 
     voice = texttospeech.VoiceSelectionParams(
         language_code="ne-NP",

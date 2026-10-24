@@ -305,3 +305,11 @@ def test_the_prompt_drops_side_details_and_keeps_religion_out_unless_it_is_the_t
 
     assert "Leave out side details" in wired["prompts"][0]
     assert "Keep religion out unless the topic is about it" in wired["prompts"][0]
+
+
+def test_write_story_expands_vi_sam_abbreviation_to_bikram_sambat(wired):
+    wired["drafts"] = ["वि.सं. २०२८ सालमा यस्तो भयो। " + GOOD]
+
+    story = story_service.write_story(topic=TOPIC)
+
+    assert story.text.startswith("विक्रम संवत् २०२८ सालमा यस्तो भयो।")

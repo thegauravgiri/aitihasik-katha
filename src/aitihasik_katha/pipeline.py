@@ -29,7 +29,7 @@ from .services.thumbnail_service import plan_cover, render_cover
 from .services.video_service import MOTIONS, animate_still, fit_clip_to_duration, merge_video_clips, real_video_clip
 from .storage import run_store
 from .utils.gcs import upload_file_to_gcs, upload_folder_to_gcs
-from .utils.nepali import nepali_punctuation
+from .utils.nepali import expand_nepali_abbreviations, nepali_punctuation
 from .core.visual_styles import get_style
 
 
@@ -61,6 +61,7 @@ def _generate_story_stage(run_path: str, topic: str | None) -> str:
 def _generate_audio_stage(
     story: str, run_path: str
 ) -> tuple[str, timedelta, list[Subtitle]]:
+    story = expand_nepali_abbreviations(story)
     audio_output_filepath = os.path.join(run_path, settings.AUDIO_PATH, "story.mp3")
     if os.path.exists(audio_output_filepath):
         logger.info("Reusing existing audio at %s", audio_output_filepath)

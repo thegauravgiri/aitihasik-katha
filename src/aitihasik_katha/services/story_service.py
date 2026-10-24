@@ -6,7 +6,13 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 
 from ..core.logging import get_logger
 from ..core.settings import settings
-from ..utils.nepali import bookish_words, long_sentences, nepali_punctuation, stray_characters
+from ..utils.nepali import (
+    bookish_words,
+    expand_nepali_abbreviations,
+    long_sentences,
+    nepali_punctuation,
+    stray_characters,
+)
 from ..utils.retry import retry
 from .research_service import research
 from .review_service import review_story
@@ -47,7 +53,8 @@ CLARITY & TRUSTABILITY
   "यसको पक्का प्रमाण भने भेटिँदैन।" Never invent it. A legend is told as a legend: "भनिन्छ ... ।"
 
 DATES & HISTORICAL ACCURACY (CRITICAL)
-- For historical events in Nepal, ALWAYS write iconic dates in Nepali Bikram Sambat (वि.सं.) format: e.g. "२००७ साल फागुन ७", "२०३० साल जेठ २८", "१९०३ साल", "२०२८ साल", etc.
+- For historical events in Nepal, ALWAYS write iconic dates in Nepali Bikram Sambat format.
+- PRONUNCIATION RULE: Text-to-speech engines mispronounce abbreviations! NEVER write the abbreviated "वि.सं." (the voice engine corrupts it into "बिषम"). ALWAYS write it fully as "विक्रम संवत्" (e.g. "विक्रम संवत् २०३० जेठ २८") or simply with "साल" (e.g. "२०३० साल जेठ २८", "२००७ साल फागुन ७", "१९०३ साल", "२०२८ साल").
 - STRICT RULE: NEVER write English/Western month names in Devanagari (such as "फेब्रुअरी", "नोभेम्बर", "मार्च", "अप्रिल"). Speech recognition mistranscribes these.
   When referencing Gregorian years, write only the year in Nepali (e.g. "सन् १९७३ मा", never "फेब्रुअरी १९७३ मा").
 
@@ -188,6 +195,7 @@ def write_story(topic: str | None = None) -> Story:
             break
         feedback = "\n".join(f"- {problem}" for problem in found.problems)
         text = nepali_punctuation(_invoke(prompt + REVISION_NOTE.format(draft=text, feedback=feedback)))
+    text = expand_nepali_abbreviations(text)
     return Story(text=text, research_brief=brief, sources=sources, plan=plan.to_dict())
 
 

@@ -1,4 +1,10 @@
-from aitihasik_katha.utils.nepali import bookish_words, long_sentences, nepali_punctuation, stray_characters
+from aitihasik_katha.utils.nepali import (
+    bookish_words,
+    expand_nepali_abbreviations,
+    long_sentences,
+    nepali_punctuation,
+    stray_characters,
+)
 
 
 def test_full_stops_after_nepali_become_purna_biram():
@@ -44,3 +50,17 @@ def test_letters_from_other_scripts_are_found():
 
 def test_nepali_english_digits_and_punctuation_are_not_stray():
     assert stray_characters("दसैँ 2026 — Dashain! #Nepal @aitihasik_katha ? । 🪁") == []
+
+
+def test_expand_nepali_abbreviations_converts_vi_sam_to_bikram_sambat():
+    assert expand_nepali_abbreviations("वि.सं. २०३० जेठ २८ मा") == "विक्रम संवत् २०३० जेठ २८ मा"
+    assert expand_nepali_abbreviations("वि.सं २०३० मा") == "विक्रम संवत् २०३० मा"
+    assert expand_nepali_abbreviations("वि. सं. २००७ सालमा") == "विक्रम संवत् २००७ सालमा"
+    assert expand_nepali_abbreviations("वि.सं। २०३०") == "विक्रम संवत् २०३०"
+    assert expand_nepali_abbreviations("विसंगति र विकृति") == "विसंगति र विकृति"
+
+
+def test_expand_nepali_abbreviations_converts_other_titles():
+    assert expand_nepali_abbreviations("इ.सं. १९७३ मा") == "ईस्वी संवत् १९७३ मा"
+    assert expand_nepali_abbreviations("डा. राम") == "डाक्टर राम"
+    assert expand_nepali_abbreviations("प्लेन नं. ३") == "प्लेन नम्बर ३"
