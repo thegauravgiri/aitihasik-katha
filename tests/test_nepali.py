@@ -7,6 +7,8 @@ def test_full_stops_after_nepali_become_purna_biram():
     assert nepali_punctuation("बस्छन् .") == "बस्छन्।"
     assert nepali_punctuation("बस्छन्..") == "बस्छन्।"
     assert nepali_punctuation("४.५ प्रतिशत भयो.") == "४.५ प्रतिशत भयो।"
+    assert nepali_punctuation("वि.सं. २०३० मा यस्तो भयो.") == "वि.सं. २०३० मा यस्तो भयो।"
+    assert nepali_punctuation("डा. राम आए.") == "डा. राम आए।"
 
 
 def test_full_stops_in_english_numbers_and_links_are_left_alone():
