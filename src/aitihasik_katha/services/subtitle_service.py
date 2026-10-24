@@ -19,7 +19,9 @@ def _get_client() -> SpeechClient:
 
 
 @retry(exceptions=(GoogleAPICallError,), max_attempts=3, delay_seconds=10)
-def _generate_transcription(audio_file: str, phrase_hints: list[str] | None = None) -> cloud_speech.RecognizeResponse:
+def _generate_transcription(
+    audio_file: str, phrase_hints: list[str] | None = None, language: str | None = None
+) -> cloud_speech.RecognizeResponse:
     """Transcribe a GCS audio file URI with word-level time offsets."""
     features = cloud_speech.RecognitionFeatures(
         enable_word_time_offsets=True,
@@ -38,9 +40,17 @@ def _generate_transcription(audio_file: str, phrase_hints: list[str] | None = No
                 ]
             )
 
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    if lang == "en":
+        language_codes = ["en-US"]
+    elif lang == "hi":
+        language_codes = ["hi-IN"]
+    else:
+        language_codes = ["ne-NP"]
+
     config = cloud_speech.RecognitionConfig(
         auto_decoding_config=cloud_speech.AutoDetectDecodingConfig(),
-        language_codes=["ne-NP"],
+        language_codes=language_codes,
         model="long",
         features=features,
         adaptation=adaptation,
@@ -71,11 +81,13 @@ def _generate_transcription(audio_file: str, phrase_hints: list[str] | None = No
     return response.results[audio_file].transcript
 
 
-def generate_transcription(audio_file_path: str, phrase_hints: list[str] | None = None):
+def generate_transcription(
+    audio_file_path: str, phrase_hints: list[str] | None = None, language: str | None = None
+):
     settings.require("BUCKET", "PROJECT_ID")
     bucket_file_path = upload_file_to_gcs(settings.BUCKET, audio_file_path, audio_file_path, return_public=False)
     try:
-        return _generate_transcription(bucket_file_path, phrase_hints=phrase_hints)
+        return _generate_transcription(bucket_file_path, phrase_hints=phrase_hints, language=language)
     finally:
         delete_file_from_gcs(bucket_file_path)
 

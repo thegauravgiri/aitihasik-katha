@@ -72,3 +72,60 @@ def test_the_reviewer_judges_from_the_view_of_a_viewer_who_knows_no_history(monk
     review_service.review_story("t", "s", "b")
 
     assert "knows no history" in prompts[0]
+
+
+def test_audience_perspective_fault_is_flagged(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "audience_perspective_fault": "Treats viewers as tourists entering Nepal",
+            "virality_score": 6.0,
+            "is_too_damn_good": True,
+        },
+    )
+    review = review_service.review_story("t", "s", "b", language="ne")
+    assert review.audience_perspective_fault == "Treats viewers as tourists entering Nepal"
+    assert review.is_too_damn_good is False  # Guardrail prevents flawed script from being too damn good
+    assert review.virality_score == 6.0
+
+
+def test_is_too_damn_good_requires_clean_record_and_high_score(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "answers_topic": True,
+            "weak_hook": False,
+            "audience_perspective_fault": "",
+            "too_educational": False,
+            "boring_or_lecture_parts": [],
+            "cringe_or_preachy_parts": [],
+            "unsupported_claims": [],
+            "confusing_parts": [],
+            "missing_cta": False,
+            "virality_score": 9.2,
+            "is_too_damn_good": True,
+            "actionable_rewrite_notes": [],
+        },
+    )
+    review = review_service.review_story("t", "s", "b", language="ne")
+    assert review.is_too_damn_good is True
+    assert review.virality_score == 9.2
+
+
+def test_boring_and_cringe_parts_are_extracted(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "boring_or_lecture_parts": ["lecture paragraph 1"],
+            "cringe_or_preachy_parts": ["moralizing sentence"],
+            "actionable_rewrite_notes": ["make it thrilling"],
+        },
+    )
+    review = review_service.review_story("t", "s", "b")
+    assert review.boring_or_lecture_parts == ["lecture paragraph 1"]
+    assert review.cringe_or_preachy_parts == ["moralizing sentence"]
+    assert review.actionable_rewrite_notes == ["make it thrilling"]
+    assert review.is_too_damn_good is False

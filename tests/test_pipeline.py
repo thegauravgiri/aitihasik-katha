@@ -495,3 +495,15 @@ def test_pipeline_rejects_invalid_visual_style(wired_pipeline):
         pipeline.run_pipeline_v1(topic="test", run_id="bad-style", visual_style="nonexistent")
     assert calls == []
 
+
+def test_pipeline_accepts_language_option(wired_pipeline, monkeypatch):
+    _, calls = wired_pipeline
+    passed_lang = []
+    monkeypatch.setattr(
+        pipeline,
+        "_generate_story_stage",
+        lambda run_path, topic, language=None: passed_lang.append(language) or "story",
+    )
+    pipeline.run_pipeline_v1(topic="test", run_id="english-run", language="en")
+    assert passed_lang == ["en"]
+

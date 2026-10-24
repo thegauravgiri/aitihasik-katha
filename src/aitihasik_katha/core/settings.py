@@ -79,6 +79,8 @@ class Settings(BaseSettings):
     # A small handle shown in the corner of the video. Off by default (empty).
     CHANNEL_HANDLE: str = ""
     FOLLOW_TAG: str = "फलो गर्नुस् — हरेक हप्ता नेपालको एउटा अनसुनेको इतिहास"
+    # Language for narration, subtitles, and audio: "ne" (Nepali), "en" (English), "hi" (Hindi)
+    LANGUAGE: str = "ne"
     # Transition style between scenes: "dissolve" (seamless optical cross-dissolve overlay),
     # "film_flash" (archival 16mm warm shutter light leak), "dip_to_black", or "none".
     TRANSITION_STYLE: str = "dissolve"

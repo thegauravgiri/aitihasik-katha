@@ -42,3 +42,21 @@ def test_a_caption_that_stays_glitched_is_cleaned_rather_than_posted_as_is(monke
     monkeypatch.setattr(caption_service, "_get_llm", lambda: _llm("दसैँ त अधուրो हुन्छ।"))
 
     assert caption_service.generate_caption("a story") == "दसैँ त अधो हुन्छ।"
+
+
+def test_caption_generation_supports_english_and_hindi(monkeypatch):
+    prompts = []
+
+    def _fake_invoke(messages):
+        prompts.append(messages[0].content)
+        return SimpleNamespace(content="Hook line.\n\nStory.\n\n#Nepal")
+
+    monkeypatch.setattr(caption_service, "_invoke", _fake_invoke)
+
+    caption_en = caption_service.generate_caption("English story", language="en")
+    assert "English-speaking audience" in prompts[0]
+    assert "Hook line" in caption_en
+
+    prompts.clear()
+    caption_hi = caption_service.generate_caption("Hindi story", language="hi")
+    assert "Hindi-speaking audience" in prompts[0]

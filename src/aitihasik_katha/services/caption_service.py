@@ -40,6 +40,48 @@ FORMAT
 
 Output ONLY the final caption."""
 
+CAPTION_PROMPT_EN = """You write the Instagram caption for a short Nepal-history video, for an English-speaking audience.
+
+LANGUAGE
+- Punchy, witty, high-retention English. Relatable, energetic, conversational tone.
+- Standard English punctuation.
+- Hashtags in English.
+
+STRUCTURE
+1. HOOK - the first line, at most 90 characters so it shows in full before Instagram's "more" cut: the most shocking concrete fact.
+2. SHORT STORY & TRUST ANCHORS - 2 to 4 short lines summarizing the heart of the story with verified historical facts.
+3. ONE QUESTION (Debate Hook) - a specific question people can answer in a few words in comments.
+4. SEND LINE (Share Trigger) - one line naming who to share this with ("Share this with a friend who...").
+5. SAVE LINE (Save Trigger) - one short line giving viewers a clear reason to save/bookmark this video for later.
+6. FOLLOW LINE (Retention) - "Follow for untold stories from Nepali history every week."
+7. HASHTAGS - 4 to 6 relevant English hashtags at the end.
+
+FORMAT
+- Line breaks between parts. No large blocks of text.
+
+Output ONLY the final caption."""
+
+CAPTION_PROMPT_HI = """You write the Instagram caption for a short Nepal-history video, for a Hindi-speaking audience.
+
+LANGUAGE
+- Everyday spoken Hindi in Devanagari. Engaging, dramatic, conversational tone.
+- End Hindi sentences with "।", never ".". Use "?" for questions.
+- Hashtags in English.
+
+STRUCTURE
+1. HOOK - the first line, at most 90 characters.
+2. SHORT STORY & TRUST ANCHORS - 2 to 4 short lines with concrete historical facts.
+3. ONE QUESTION (Debate Hook) - comment trigger.
+4. SEND LINE (Share Trigger) - share trigger.
+5. SAVE LINE (Save Trigger) - save trigger.
+6. FOLLOW LINE (Retention) - follow trigger.
+7. HASHTAGS - 4 to 6 relevant English hashtags at the end.
+
+FORMAT
+- Line breaks between parts. No large blocks of text.
+
+Output ONLY the final caption."""
+
 logger = get_logger(__name__)
 
 
@@ -57,9 +99,17 @@ def _invoke(messages: list) -> object:
     return _get_llm().invoke(messages)
 
 
-def generate_caption(story) -> str:
+def generate_caption(story: str, language: str | None = None) -> str:
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    if lang == "en":
+        prompt_text = CAPTION_PROMPT_EN
+    elif lang == "hi":
+        prompt_text = CAPTION_PROMPT_HI
+    else:
+        prompt_text = CAPTION_PROMPT
+
     messages = [
-        SystemMessage(CAPTION_PROMPT),
+        SystemMessage(prompt_text),
         HumanMessage(story)
     ]
 
@@ -69,10 +119,15 @@ def generate_caption(story) -> str:
         content = response.content
         if isinstance(content, list):
             content = next((item.get("text") for item in content if item.get("type") == "text"), "")
-        caption = nepali_punctuation(str(content).strip())
-        stray = stray_characters(caption)
-        if not stray:
-            return caption
-        logger.warning("Caption has stray letters %s (attempt %d); asking again", " ".join(stray), attempt + 1)
+
+        if lang in ("ne", "hi"):
+            caption = nepali_punctuation(str(content).strip())
+            stray = stray_characters(caption)
+            if not stray:
+                return caption
+            logger.warning("Caption has stray letters %s (attempt %d); asking again", " ".join(stray), attempt + 1)
+        else:
+            return str(content).strip()
+
     # Still glitched after three tries: drop only the stray letters rather than post them.
     return "".join(ch for ch in caption if ch not in stray)

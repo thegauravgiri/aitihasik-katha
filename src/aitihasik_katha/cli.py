@@ -38,6 +38,13 @@ def build_parser() -> argparse.ArgumentParser:
         help=f"Visual art style: {', '.join(style_names())} (default: VISUAL_STYLE)",
     )
     pipeline_cmd.add_argument(
+        "--language",
+        "-l",
+        choices=["ne", "en", "hi"],
+        default=None,
+        help="Language for narration, captions, and audio: ne (Nepali), en (English), hi (Hindi) (default: LANGUAGE)",
+    )
+    pipeline_cmd.add_argument(
         "--publish",
         action="store_true",
         help="Post to Instagram as soon as the video is made (default: stop for review, then use "
@@ -101,6 +108,8 @@ def main() -> None:
         return
 
     if args.command == "run":
+        if args.language:
+            settings.LANGUAGE = args.language
         if args.style:
             settings.VISUAL_STYLE = args.style
         if args.mode:
@@ -109,7 +118,7 @@ def main() -> None:
             settings.VIDEO_MODEL = args.video_model
         if args.publish:
             settings.AUTO_PUBLISH = True
-        run_pipeline_v1(topic=args.topic, run_id=args.run_id, visual_style=args.style)
+        run_pipeline_v1(topic=args.topic, run_id=args.run_id, visual_style=args.style, language=args.language)
         return
 
     if args.command == "list":

@@ -53,17 +53,31 @@ def _synthesize_speech(
     )
 
 
-def generate_audio(text: str, output_path: str) -> str:
-    """Generate an MP3 audio file from plain text narration."""
+def generate_audio(text: str, output_path: str, language: str | None = None) -> str:
+    """Generate an MP3 audio file from plain text narration in the selected language."""
     settings.require("AUDIO_MODEL")
     voice_prompt = random.choice(VOICE_PROMPTS)
     logger.info("Using voice prompt: %s", voice_prompt)
-    tts_text = expand_nepali_abbreviations(text)
+
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    if lang == "en":
+        language_code = "en-US"
+        voice_name = "Puck"
+        tts_text = text
+    elif lang == "hi":
+        language_code = "hi-IN"
+        voice_name = "Kore"
+        tts_text = text
+    else:
+        language_code = "ne-NP"
+        voice_name = "Charon"
+        tts_text = expand_nepali_abbreviations(text)
+
     synthesis_input = texttospeech.SynthesisInput(text=tts_text, prompt=voice_prompt)
 
     voice = texttospeech.VoiceSelectionParams(
-        language_code="ne-NP",
-        name="Charon",
+        language_code=language_code,
+        name=voice_name,
         model_name=settings.AUDIO_MODEL,
     )
     audio_config = texttospeech.AudioConfig(

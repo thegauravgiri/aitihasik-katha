@@ -55,3 +55,27 @@ def test_get_subtitle_converts_full_stops_after_nepali_to_purna_biram():
         ((3.8, 4.1), "खान्छन्।"),
         ((15.6, 16.3), "बस्छन्।"),
     ]
+
+
+def test_generate_transcription_configures_language_codes(monkeypatch):
+    from aitihasik_katha.services import subtitle_service
+
+    captured = []
+
+    class _FakeOp:
+        def result(self, timeout=None):
+            res = _FakeResponse([])
+            return type("_R", (), {"results": {"gs://fake/audio.mp3": type("_T", (), {"transcript": res})()}})()
+
+    class _FakeClient:
+        def batch_recognize(self, request):
+            captured.append(list(request.config.language_codes))
+            return _FakeOp()
+
+    monkeypatch.setattr(subtitle_service, "_get_client", lambda: _FakeClient())
+
+    subtitle_service._generate_transcription("gs://fake/audio.mp3", language="en")
+    subtitle_service._generate_transcription("gs://fake/audio.mp3", language="hi")
+    subtitle_service._generate_transcription("gs://fake/audio.mp3", language="ne")
+
+    assert captured == [["en-US"], ["hi-IN"], ["ne-NP"]]

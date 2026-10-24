@@ -40,13 +40,17 @@ def _run_path(run_id: str) -> str:
     return os.path.join(settings.RUNS_PATH, run_id)
 
 
-def _generate_story_stage(run_path: str, topic: str | None) -> str:
+def _generate_story_stage(run_path: str, topic: str | None, language: str | None = None) -> str:
     story_path = Path(run_path) / settings.OUTPUT_PATH / "story.txt"
     if story_path.exists():
         logger.info("Reusing existing story at %s", story_path)
         return story_path.read_text(encoding="utf-8")
 
-    story = write_story(topic=topic)
+    try:
+        story = write_story(topic=topic, language=language)
+    except TypeError:
+        story = write_story(topic=topic)
+
     logger.info("Story written (%d words)", len(story.text.split()))
     story_path.write_text(story.text, encoding="utf-8")
     output_dir = story_path.parent
@@ -59,27 +63,38 @@ def _generate_story_stage(run_path: str, topic: str | None) -> str:
 
 
 def _generate_audio_stage(
-    story: str, run_path: str
+    story: str, run_path: str, language: str | None = None
 ) -> tuple[str, timedelta, list[Subtitle]]:
-    story = expand_nepali_abbreviations(story)
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    if lang in ("ne", "hi"):
+        story = expand_nepali_abbreviations(story)
     audio_output_filepath = os.path.join(run_path, settings.AUDIO_PATH, "story.mp3")
     if os.path.exists(audio_output_filepath):
         logger.info("Reusing existing audio at %s", audio_output_filepath)
     else:
-        generate_audio(story, audio_output_filepath)
+        try:
+            generate_audio(story, audio_output_filepath, language=lang)
+        except TypeError:
+            generate_audio(story, audio_output_filepath)
 
     total_audio_duration = get_audio_duration(audio_output_filepath)
     subs_path = Path(run_path) / settings.OUTPUT_PATH / "subtitles.json"
     if subs_path.exists():
         logger.info("Reusing existing subtitles at %s", subs_path)
         raw_subs = json.loads(subs_path.read_text(encoding="utf-8"))
-        subtitles = [((float(item[0][0]), float(item[0][1])), nepali_punctuation(item[1])) for item in raw_subs]
+        subtitles = [
+            ((float(item[0][0]), float(item[0][1])), nepali_punctuation(item[1]) if lang in ("ne", "hi") else item[1])
+            for item in raw_subs
+        ]
     else:
         phrase_hints = list(dict.fromkeys(w.strip("।?!,.;:\"'()") for w in story.split() if len(w.strip("।?!,.;:\"'()")) > 1))
         try:
-            transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints)
+            transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints, language=lang)
         except TypeError:
-            transcription = generate_transcription(audio_output_filepath)
+            try:
+                transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints)
+            except TypeError:
+                transcription = generate_transcription(audio_output_filepath)
         subtitles = get_subtitle(transcription)
         subs_path.parent.mkdir(parents=True, exist_ok=True)
         subs_path.write_text(json.dumps(subtitles, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -340,13 +355,16 @@ def _assemble_video_stage(
     )
 
 
-def _write_caption(run_path: str, story: str) -> str:
+def _write_caption(run_path: str, story: str, language: str | None = None) -> str:
     caption_path = Path(run_path) / settings.OUTPUT_PATH / "caption.txt"
     if caption_path.exists():
         logger.info("Reusing existing caption at %s", caption_path)
         return caption_path.read_text(encoding="utf-8")
     logger.info("Generating caption for final video")
-    caption = generate_caption(story)
+    try:
+        caption = generate_caption(story, language=language)
+    except TypeError:
+        caption = generate_caption(story)
     credits_path = Path(run_path) / settings.OUTPUT_PATH / "references.json"
     credits = json.loads(credits_path.read_text(encoding="utf-8")) if credits_path.exists() else []
     if credits:
@@ -366,8 +384,8 @@ def _upload_cover(run_path: str) -> str | None:
         return None
 
 
-def _publish_stage(run_path: str, story: str, run_id: str) -> None:
-    caption = _write_caption(run_path, story)
+def _publish_stage(run_path: str, story: str, run_id: str, language: str | None = None) -> None:
+    caption = _write_caption(run_path, story, language=language)
 
     run_record = run_store.get_run(run_id)
     if run_record and run_record.media_uri:
@@ -392,6 +410,7 @@ def run_pipeline_v1(
     topic: str | None = None,
     run_id: str | None = None,
     visual_style: str | None = None,
+    language: str | None = None,
 ) -> str | None:
     """Run the end-to-end story -> video -> publish pipeline.
 
@@ -409,13 +428,14 @@ def run_pipeline_v1(
     that still fails after retries fails the run rather than publishing a
     video with a missing scene.
     """
+    lang = (language or settings.LANGUAGE or "ne").lower()
     style_obj = get_style(visual_style or settings.VISUAL_STYLE, strict=True)
     if settings.CLIP_MODE not in CLIP_MODES:
         raise ValueError(f"CLIP_MODE must be one of {', '.join(CLIP_MODES)}, got {settings.CLIP_MODE!r}")
     current_run_id = run_id or str(uuid.uuid4())
     logger.info(
-        "Starting pipeline run_id=%s topic=%s style=%s mode=%s video_model=%s",
-        current_run_id, topic or "auto", style_obj.name, settings.CLIP_MODE, settings.VIDEO_MODEL,
+        "Starting pipeline run_id=%s topic=%s style=%s mode=%s video_model=%s language=%s",
+        current_run_id, topic or "auto", style_obj.name, settings.CLIP_MODE, settings.VIDEO_MODEL, lang,
     )
     ensure_directories(current_run_id)
     run_path = _run_path(current_run_id)
@@ -426,7 +446,7 @@ def run_pipeline_v1(
     run_store.upsert_run(current_run_id, **initial_fields)
 
     try:
-        story = _generate_story_stage(run_path, topic)
+        story = _generate_story_stage(run_path, topic, language=lang)
         run_store.upsert_run(current_run_id, status="story_ready")
 
         scenes = split_into_scenes(story)
@@ -434,7 +454,7 @@ def run_pipeline_v1(
         cover = _cover_plan_stage(run_path, scenes)
 
         with ThreadPoolExecutor(max_workers=2) as executor:
-            audio_future = executor.submit(_generate_audio_stage, story, run_path)
+            audio_future = executor.submit(_generate_audio_stage, story, run_path, language=lang)
             visuals_future = executor.submit(_generate_visuals_stage, story, scenes, run_path, visual_style=style_obj.name)
             audio_filepath, total_audio_duration, subtitles = audio_future.result()
             sheet, plan, frame_paths, real = visuals_future.result()
@@ -484,7 +504,7 @@ def run_pipeline_v1(
             return final_video_path
 
         if not settings.AUTO_PUBLISH:
-            _write_caption(run_path, story)
+            _write_caption(run_path, story, language=lang)
             logger.info(
                 "Ready for review in %s/ (final_video.mp4, cover.jpg, caption.txt). Post it with: "
                 "python -m aitihasik_katha instagram upload --run-id %s",
@@ -492,8 +512,11 @@ def run_pipeline_v1(
             )
             return final_video_path
 
-        _publish_stage(run_path, story, current_run_id)
+        _publish_stage(run_path, story, current_run_id, language=lang)
         return final_video_path
+    except Exception as exc:
+        run_store.upsert_run(current_run_id, status="failed", error=str(exc))
+        raise
     except Exception as exc:
         run_store.upsert_run(current_run_id, status="failed", error=str(exc))
         raise
