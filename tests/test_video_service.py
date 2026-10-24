@@ -284,7 +284,7 @@ def test_apply_cinematic_transitions_preserves_total_duration(tmp_path):
     c2 = ColorClip(size=(100, 100), color=(20, 200, 20), duration=2.0)
     c3 = ColorClip(size=(100, 100), color=(20, 20, 200), duration=2.0)
 
-    transitioned = apply_cinematic_transitions([c1, c2, c3], style="dissolve", duration=0.25)
+    transitioned = apply_cinematic_transitions([c1, c2, c3], style="dip_to_black", duration=0.25)
     assert len(transitioned) == 3
 
     final = concatenate_videoclips(transitioned)
@@ -299,6 +299,53 @@ def test_apply_cinematic_transitions_preserves_total_duration(tmp_path):
         final.close()
         for c in (c1, c2, c3):
             c.close()
+
+
+def test_build_transition_overlays_optical_dissolve():
+    from aitihasik_katha.services.video_service import build_transition_overlays, concatenate_videoclips
+    from moviepy import CompositeVideoClip
+
+    c1 = ColorClip(size=(100, 100), color=(255, 0, 0), duration=2.0)
+    c2 = ColorClip(size=(100, 100), color=(0, 255, 0), duration=2.0)
+
+    overlays = build_transition_overlays([c1, c2], style="dissolve", duration=0.25)
+    assert len(overlays) == 1
+    assert overlays[0].duration == pytest.approx(0.25, abs=0.01)
+
+    base = concatenate_videoclips([c1, c2])
+    final = CompositeVideoClip([base, *overlays])
+    try:
+        assert final.duration == pytest.approx(4.0, abs=0.01)
+        # Before cut: pure red
+        assert final.get_frame(1.9)[50, 50, 0] > 200
+        # Mid-dissolve at t=2.125: genuine color blend (both red and green active, not dipped to black!)
+        mid = final.get_frame(2.125)[50, 50]
+        assert mid[0] > 50  # red fading out
+        assert mid[1] > 50  # green showing underneath
+        # After dissolve: pure green
+        assert final.get_frame(2.3)[50, 50, 1] > 200
+    finally:
+        final.close()
+        base.close()
+        for ov in overlays:
+            ov.close()
+        c1.close()
+        c2.close()
+
+
+def test_build_transition_overlays_film_flash():
+    from aitihasik_katha.services.video_service import build_transition_overlays
+
+    c1 = ColorClip(size=(100, 100), color=(50, 50, 50), duration=2.0)
+    c2 = ColorClip(size=(100, 100), color=(50, 50, 50), duration=2.0)
+
+    overlays = build_transition_overlays([c1, c2], style="film_flash", duration=0.16)
+    assert len(overlays) == 1
+    assert overlays[0].duration == pytest.approx(0.16, abs=0.01)
+    for ov in overlays:
+        ov.close()
+    c1.close()
+    c2.close()
 
 
 def test_apply_cinematic_transitions_disabled_when_style_is_none():

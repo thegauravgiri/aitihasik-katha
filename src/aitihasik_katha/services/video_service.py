@@ -7,6 +7,7 @@ from typing import Iterable
 import numpy as np
 from moviepy import (
     AudioFileClip,
+    ColorClip,
     CompositeAudioClip,
     CompositeVideoClip,
     ImageClip,
@@ -263,13 +264,69 @@ def _build_hook_title_clip(title: str, highlight: str | None, video_w: int, vide
     return clip.with_effects([vfx.CrossFadeOut(0.35)])
 
 
+def build_transition_overlays(
+    clips: list, style: str | None = None, duration: float | None = None
+) -> list:
+    """Build seamless optical transition overlays between clips with zero audio drift.
+
+    - 'dissolve': optical cross-dissolve overlay where the outgoing scene smoothly blends into
+      the incoming scene without black dips, preserving exact audio and subtitle synchronization.
+    - 'film_flash': archival 16mm warm shutter light leak flash across scene cuts.
+    - 'none': straight cuts without transition overlays.
+    """
+    style = settings.TRANSITION_STYLE if style is None else style
+    duration = settings.TRANSITION_DURATION if duration is None else duration
+
+    if style in ("none", "", None) or duration <= 0 or len(clips) <= 1:
+        return []
+
+    overlays = []
+    cut_time = 0.0
+    for i in range(len(clips) - 1):
+        c = clips[i]
+        c_dur = getattr(c, "duration", 0.0) or 0.0
+        cut_time += c_dur
+        eff_dur = min(duration, c_dur / 2.0 if c_dur > 0 else duration)
+
+        if style == "dissolve":
+            try:
+                frame_t = max(0.0, c_dur - 0.04)
+                last_frame = c.get_frame(frame_t)
+                overlay = (
+                    ImageClip(last_frame)
+                    .with_duration(eff_dur)
+                    .with_start(cut_time)
+                    .with_effects([vfx.CrossFadeOut(eff_dur)])
+                )
+                overlays.append(overlay)
+            except Exception as exc:
+                logger.warning("Could not build dissolve overlay at cut %d: %s", i, exc)
+        elif style == "film_flash":
+            try:
+                half = eff_dur / 2.0
+                start_t = max(0.0, cut_time - half)
+                flash_w, flash_h = getattr(c, "w", 720), getattr(c, "h", 1280)
+                flash = (
+                    ColorClip(size=(flash_w, flash_h), color=(255, 240, 220), duration=eff_dur)
+                    .with_start(start_t)
+                    .with_opacity(0.85)
+                    .with_effects([vfx.CrossFadeIn(half), vfx.CrossFadeOut(half)])
+                )
+                overlays.append(flash)
+            except Exception as exc:
+                logger.warning("Could not build film flash overlay at cut %d: %s", i, exc)
+
+    return overlays
+
+
 def apply_cinematic_transitions(
     clips: list, style: str | None = None, duration: float | None = None
 ) -> list:
-    """Apply smooth transitions between consecutive scene clips.
+    """Apply transitions between consecutive scene clips.
 
-    'dissolve' (or 'dip_to_black') applies a soft fade-out and fade-in at scene boundaries,
-    eliminating jarring jump cuts while preserving exact clip timing and audio synchronization.
+    For 'dip_to_black', applies soft fade-out and fade-in directly to clip ends.
+    For optical overlays like 'dissolve' and 'film_flash', clips are kept intact so that
+    `build_transition_overlays` can generate zero-drift non-black transitions during merge.
     """
     style = settings.TRANSITION_STYLE if style is None else style
     duration = settings.TRANSITION_DURATION if duration is None else duration
@@ -277,18 +334,21 @@ def apply_cinematic_transitions(
     if style in ("none", "", None) or duration <= 0 or len(clips) <= 1:
         return clips
 
-    result = []
-    n = len(clips)
-    for i, clip in enumerate(clips):
-        effects = []
-        clip_dur = getattr(clip, "duration", None)
-        eff_dur = min(duration, clip_dur / 2.5) if clip_dur else duration
-        if i > 0 and style in ("dissolve", "dip_to_black"):
-            effects.append(vfx.FadeIn(eff_dur))
-        if i < n - 1 and style in ("dissolve", "dip_to_black"):
-            effects.append(vfx.FadeOut(eff_dur))
-        result.append(clip.with_effects(effects) if effects else clip)
-    return result
+    if style == "dip_to_black":
+        result = []
+        n = len(clips)
+        for i, clip in enumerate(clips):
+            effects = []
+            clip_dur = getattr(clip, "duration", None)
+            eff_dur = min(duration, clip_dur / 2.5) if clip_dur else duration
+            if i > 0:
+                effects.append(vfx.FadeIn(eff_dur))
+            if i < n - 1:
+                effects.append(vfx.FadeOut(eff_dur))
+            result.append(clip.with_effects(effects) if effects else clip)
+        return result
+
+    return clips
 
 
 def merge_video_clips(
@@ -335,6 +395,7 @@ def merge_video_clips(
 
     video_clips = apply_cinematic_transitions(video_clips, style=transition_style, duration=transition_duration)
     final_clip = concatenate_videoclips(video_clips)
+    transition_overlays = build_transition_overlays(video_clips, style=transition_style, duration=transition_duration)
     voice_clip = None
     bgm_clip = None
 
@@ -342,13 +403,13 @@ def merge_video_clips(
         voice_clip = AudioFileClip(voice_over)
         final_clip = final_clip.with_audio(voice_clip)
 
-    overlays = []
+    overlays = [*transition_overlays]
     if subtitles:
         subtitle_items = file_to_subtitles(subtitles) if isinstance(subtitles, (str, os.PathLike)) else subtitles
-        overlays = [
+        overlays.extend([
             _build_reels_caption_clip(nepali_punctuation(text), start, end, final_clip.w, final_clip.h)
             for (start, end), text in subtitle_items
-        ]
+        ])
     should_show_hook = settings.SHOW_HOOK_TITLE if show_hook_title is None else show_hook_title
     if hook_title and hook_title.get("title") and should_show_hook:
         overlays.append(_build_hook_title_clip(hook_title["title"], hook_title.get("highlight"), final_clip.w, final_clip.h))
@@ -370,6 +431,11 @@ def merge_video_clips(
     final_clip.close()
     for clip in video_clips:
         clip.close()
+    for clip in transition_overlays:
+        try:
+            clip.close()
+        except Exception:
+            pass
     if voice_clip:
         voice_clip.close()
     if bgm_clip:

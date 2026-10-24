@@ -253,6 +253,15 @@ def test_a_draft_with_missing_cta_is_sent_back(wired):
     assert "without an organic spoken call to action" in wired["prompts"][1]
 
 
+def test_a_draft_that_is_too_educational_is_sent_back(wired):
+    wired["drafts"] = [GOOD, GOOD + " नयाँ"]
+    wired["reviews"] = [Review(too_educational=True), Review()]
+
+    story_service.write_story(topic=TOPIC)
+
+    assert "too educational" in wired["prompts"][1]
+
+
 
 def test_claims_the_research_does_not_support_stop_the_run_instead_of_being_published(wired):
     wired["reviews"] = [Review(unsupported_claims=["the state made it a national festival in 1900"])]
