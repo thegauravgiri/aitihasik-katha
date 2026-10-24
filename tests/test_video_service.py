@@ -208,6 +208,7 @@ def test_merge_adds_the_channel_mark_and_the_follow_tag(tmp_path, monkeypatch):
     from aitihasik_katha.services.video_service import FOLLOW_TAG_SECONDS, merge_video_clips
 
     monkeypatch.setattr(settings, "CHANNEL_HANDLE", "@aitihasik_katha")
+    monkeypatch.setattr(settings, "FOLLOW_TAG", "फलो गर्नुस् — हरेक हप्ता नेपालको एउटा अनसुनेको इतिहास")
 
     clips = []
     for idx in range(2):
@@ -255,11 +256,12 @@ def test_background_music_is_mixed_under_the_voice_not_instead_of_it(tmp_path):
     assert music_power < voice_power * 0.3  # the music stays quiet
 
 
-def test_there_is_no_corner_mark_by_default_but_the_follow_tag_still_shows(tmp_path):
+def test_there_is_no_corner_mark_and_no_follow_tag_by_default(tmp_path):
     from aitihasik_katha.core.settings import settings
     from aitihasik_katha.services.video_service import merge_video_clips
 
     assert settings.CHANNEL_HANDLE == ""
+    assert settings.FOLLOW_TAG == ""
     clips = []
     for idx in range(2):
         path = str(tmp_path / f"video_clip_{idx}.mp4")
@@ -272,7 +274,7 @@ def test_there_is_no_corner_mark_by_default_but_the_follow_tag_still_shows(tmp_p
     video = VideoFileClip(output)
     try:
         assert video.get_frame(4.0)[130:200, 20:380].max() < 60  # nothing in the corner
-        assert video.get_frame(video.duration - 0.8)[1000:1100, 60:660].max() > 150  # follow line at the end
+        assert video.get_frame(video.duration - 0.8)[1000:1100, 60:660].max() < 60  # no follow line at the end
     finally:
         video.close()
 

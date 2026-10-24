@@ -78,7 +78,8 @@ class Settings(BaseSettings):
     SHOW_HOOK_TITLE: bool = False
     # A small handle shown in the corner of the video. Off by default (empty).
     CHANNEL_HANDLE: str = ""
-    FOLLOW_TAG: str = "फलो गर्नुस् — हरेक हप्ता नेपालको एउटा अनसुनेको इतिहास"
+    # On-screen follow banner shown over the closing seconds. Off by default (empty).
+    FOLLOW_TAG: str = ""
     # Language for narration, subtitles, and audio: "ne" (Nepali), "en" (English), "hi" (Hindi)
     LANGUAGE: str = "ne"
     # Transition style between scenes: "dissolve" (seamless optical cross-dissolve overlay),
