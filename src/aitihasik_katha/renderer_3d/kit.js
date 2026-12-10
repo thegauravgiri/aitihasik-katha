@@ -40,9 +40,23 @@ function _getNoiseTexture(kind) {
   c.width = 128;
   c.height = 128;
   const ctx = c.getContext('2d');
-  ctx.fillStyle = '#d8d8d8';
-  ctx.fillRect(0, 0, 128, 128);
 
+  if (kind === 'shadow') {
+    const grad = ctx.createRadialGradient(64, 64, 4, 64, 64, 60);
+    grad.addColorStop(0, 'rgba(5, 8, 16, 0.55)');
+    grad.addColorStop(0.55, 'rgba(5, 8, 16, 0.25)');
+    grad.addColorStop(1, 'rgba(5, 8, 16, 0.0)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 128, 128);
+    const tex = new THREE.CanvasTexture(c);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.userData.kitShared = true;
+    _sharedTextures.set(kind, tex);
+    return tex;
+  }
+
+  ctx.fillStyle = '#dcdcdc';
+  ctx.fillRect(0, 0, 128, 128);
   if (kind === 'wood') {
     for (let y = 0; y < 128; y += 8) {
       ctx.fillStyle = y % 16 === 0 ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.06)';
@@ -52,7 +66,7 @@ function _getNoiseTexture(kind) {
     for (let y = 0; y < 128; y += 16) {
       const off = (y / 16) % 2 === 0 ? 0 : 12;
       for (let x = -16; x < 128; x += 24) {
-        ctx.fillStyle = ((x + y) % 3 === 0) ? '#c2c2c2' : '#ececec';
+        ctx.fillStyle = (x + y) % 3 === 0 ? '#c4c4c4' : '#ececec';
         ctx.fillRect(x + off + 1, y + 1, 21, 13);
       }
     }
@@ -60,7 +74,7 @@ function _getNoiseTexture(kind) {
     for (let i = 0; i < 220; i++) {
       const x = (i * 53) % 128;
       const y = (i * 97) % 128;
-      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.09)' : 'rgba(0,0,0,0.09)';
+      ctx.fillStyle = i % 2 === 0 ? 'rgba(255,255,255,0.08)' : 'rgba(0,0,0,0.08)';
       ctx.fillRect(x, y, 3, 3);
     }
   }
@@ -73,6 +87,20 @@ function _getNoiseTexture(kind) {
   tex.userData.kitShared = true;
   _sharedTextures.set(kind, tex);
   return tex;
+}
+
+function makeShadowDisc(rx = 0.4, rz = 0.4) {
+  const matDisc = new THREE.MeshBasicMaterial({
+    map: _getNoiseTexture('shadow'),
+    transparent: true,
+    depthWrite: false,
+  });
+  const mesh = new THREE.Mesh(new THREE.CircleGeometry(1, 24), matDisc);
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.scale.set(rx, rz, 1);
+  mesh.position.y = 0.015;
+  mesh.userData.noCollide = true;
+  return mesh;
 }
 
 function mat(color = '#cbd5e1', kind = 'clay') {
@@ -150,7 +178,6 @@ function makeActor(opts = {}) {
 
   const root = new THREE.Group();
   const rig = createCharacterRig(cfg);
-  // Elevate torso rig so boots sit cleanly at y=0.
   rig.root.position.y = 0.44;
   rig.root.scale.setScalar(0.88);
   root.add(rig.root);
@@ -177,6 +204,8 @@ function makeActor(opts = {}) {
 
   const leftLeg = makeLeg(-1);
   const rightLeg = makeLeg(1);
+  const shadowDisc = makeShadowDisc(0.36, 0.28);
+  root.add(shadowDisc);
 
   if (typeof opts.scale === 'number') {
     root.scale.setScalar(opts.scale);
@@ -184,7 +213,8 @@ function makeActor(opts = {}) {
 
   function animate(t, anim = {}) {
     const walkAmp = clamp(anim.walk || 0, 0, 1);
-    const carry = Boolean(anim.carry);
+    const carrySide = anim.carrySide || 0; // -1 = left of rig (hold inner/right pole), +1 = right of rig (hold inner/left pole)
+    const carry = Boolean(anim.carry || carrySide !== 0);
     const drive = Boolean(anim.drive);
     const panic = Boolean(anim.panic);
     const celebrate = Boolean(anim.celebrate);
@@ -212,16 +242,16 @@ function makeActor(opts = {}) {
       turnBlend: 1.0,
     });
 
-    // Procedural leg walk cycle + hip bounce.
     if (drive) {
-      leftLeg.rotation.x = -Math.PI * 0.42;
-      rightLeg.rotation.x = -Math.PI * 0.42;
-      rig.root.position.y = 0.28;
-      leftLeg.position.y = 0.30;
-      rightLeg.position.y = 0.30;
+      leftLeg.visible = false;
+      rightLeg.visible = false;
+      rig.root.position.y = 0.0;
     } else {
-      const stride = Math.sin(t * (anim.walkSpeed || 7.2)) * 0.58 * walkAmp;
-      const bounce = Math.abs(Math.sin(t * (anim.walkSpeed || 7.2))) * 0.045 * walkAmp;
+      leftLeg.visible = true;
+      rightLeg.visible = true;
+      const phaseAngle = typeof anim.walkPhase === 'number' ? anim.walkPhase : t * (anim.walkSpeed || 6.8);
+      const stride = Math.sin(phaseAngle) * 0.52 * walkAmp;
+      const bounce = Math.abs(Math.sin(phaseAngle)) * 0.04 * walkAmp;
       leftLeg.rotation.x = stride;
       rightLeg.rotation.x = -stride;
       rig.root.position.y = 0.44 + bounce;
@@ -229,32 +259,65 @@ function makeActor(opts = {}) {
       rightLeg.position.y = 0.46 + bounce;
     }
 
-    // Override arms cleanly for specialized actions after rig.update.
     if (carry && rig.leftArm && rig.rightArm) {
-      rig.leftArm.shoulder.rotation.set(-1.35, 0, -0.18);
-      rig.leftArm.elbow.rotation.set(-1.25, 0, 0);
-      rig.rightArm.shoulder.rotation.set(-1.35, 0, 0.18);
-      rig.rightArm.elbow.rotation.set(-1.25, 0, 0);
+      // Raise shoulder arm smoothly up to shoulder pole level without poking out awkwardly.
+      if (carrySide < 0) {
+        // Porter stands on left (x < 0): right arm braces the pole on right shoulder.
+        rig.rightArm.shoulder.rotation.set(-1.15, 0.15, 0.22);
+        rig.rightArm.elbow.rotation.set(-1.45, 0, 0);
+        rig.leftArm.shoulder.rotation.set(0.25, 0, -0.18);
+        rig.leftArm.elbow.rotation.set(-0.35, 0, 0);
+      } else if (carrySide > 0) {
+        // Porter stands on right (x > 0): left arm braces the pole on left shoulder.
+        rig.leftArm.shoulder.rotation.set(-1.15, -0.15, -0.22);
+        rig.leftArm.elbow.rotation.set(-1.45, 0, 0);
+        rig.rightArm.shoulder.rotation.set(0.25, 0, 0.18);
+        rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
+      } else {
+        rig.leftArm.shoulder.rotation.set(-1.25, 0, -0.18);
+        rig.leftArm.elbow.rotation.set(-1.30, 0, 0);
+        rig.rightArm.shoulder.rotation.set(-1.25, 0, 0.18);
+        rig.rightArm.elbow.rotation.set(-1.30, 0, 0);
+      }
     } else if (drive && rig.leftArm && rig.rightArm) {
-      const steer = Math.sin(t * 3.0) * 0.14;
-      rig.leftArm.shoulder.rotation.set(-1.12, 0.12, -0.15);
-      rig.leftArm.elbow.rotation.set(-0.62 + steer, 0, 0);
-      rig.rightArm.shoulder.rotation.set(-1.12, -0.12, 0.15);
-      rig.rightArm.elbow.rotation.set(-0.62 - steer, 0, 0);
+      const steer = Math.sin(t * 2.8) * 0.14;
+      rig.leftArm.shoulder.rotation.set(-1.05, 0.15, -0.10);
+      rig.leftArm.elbow.rotation.set(-0.55 + steer, 0, 0);
+      rig.rightArm.shoulder.rotation.set(-1.05, -0.15, 0.10);
+      rig.rightArm.elbow.rotation.set(-0.55 - steer, 0, 0);
     } else if (panic && rig.leftArm && rig.rightArm) {
-      const flail = Math.sin(t * 14.0) * 0.35;
-      rig.leftArm.shoulder.rotation.set(-2.55 + flail, 0, -0.42);
+      const flail = Math.sin(t * 13.0) * 0.30;
+      rig.leftArm.shoulder.rotation.set(-2.45 + flail, 0, -0.38);
       rig.leftArm.elbow.rotation.set(-0.35, 0, 0);
-      rig.rightArm.shoulder.rotation.set(-2.55 - flail, 0, 0.42);
+      rig.rightArm.shoulder.rotation.set(-2.45 - flail, 0, 0.38);
       rig.rightArm.elbow.rotation.set(-0.35, 0, 0);
     } else if (celebrate && rig.leftArm && rig.rightArm) {
-      const pump = Math.sin(t * 9.0) * 0.32;
-      rig.leftArm.shoulder.rotation.set(-2.35 + pump, 0, -0.30);
-      rig.rightArm.shoulder.rotation.set(-2.35 - pump, 0, 0.30);
+      const pump = Math.sin(t * 8.5) * 0.28;
+      rig.leftArm.shoulder.rotation.set(-2.30 + pump, 0, -0.28);
+      rig.rightArm.shoulder.rotation.set(-2.30 - pump, 0, 0.28);
     }
   }
 
-  return { root, rig, leftLeg, rightLeg, animate };
+  return {
+    root,
+    rig,
+    leftLeg,
+    rightLeg,
+    shadowDisc,
+    shoulderY: 0.96,
+    height: 1.72,
+    radius: 0.34,
+    animate,
+  };
+}
+
+function mountDoko(actor, contents = 'petrol_cans') {
+  const doko = makeProp('doko_basket', { contents, noShadow: true });
+  doko.scale.setScalar(0.86);
+  doko.position.set(0, 0.42, -0.44);
+  doko.rotation.x = -0.16;
+  actor.rig.bodyPivot.add(doko);
+  return doko;
 }
 
 function makeVehicle(type = 'vintage_car', opts = {}) {
@@ -320,12 +383,19 @@ function makeVehicle(type = 'vintage_car', opts = {}) {
       body.add(strut, tire);
       wheels.push(tire);
     }
+
     return {
       root,
       body,
       wheels,
       props,
-      seatPos: new THREE.Vector3(0, 0.7, 0.4),
+      wheelRadius: 0.11,
+      width: 3.4,
+      length: 3.0,
+      seatPos: new THREE.Vector3(0, 0.55, 0.3),
+      porterSlots: [],
+      carryHeight: 0.96,
+      mountDriver() {},
       spinWheels(rad) {
         for (const w of wheels) w.rotation.x += rad;
         for (const p of props) p.rotation.z += rad * 3.5;
@@ -334,8 +404,12 @@ function makeVehicle(type = 'vintage_car', opts = {}) {
   }
 
   const isDismantled = Boolean(opts.dismantled);
-  const wheelOffsetY = isDismantled ? 0.18 : 0.32;
-  body.position.y = isDismantled ? 0.0 : 0.0;
+  const wheelR = type === 'bus' ? 0.36 : 0.32;
+
+  if (!isDismantled) {
+    const sh = makeShadowDisc(0.95, 1.72);
+    root.add(sh);
+  }
 
   if (type === 'bus') {
     const hull = new THREE.Mesh(new THREE.BoxGeometry(1.42, 1.15, 3.3), bodyMat);
@@ -350,44 +424,42 @@ function makeVehicle(type = 'vintage_car', opts = {}) {
     body.add(win);
   } else if (type === 'modern_car') {
     const base = new THREE.Mesh(new THREE.BoxGeometry(1.38, 0.44, 2.75), bodyMat);
-    base.position.set(0, wheelOffsetY + 0.22, 0);
+    base.position.set(0, 0.54, 0);
     base.castShadow = true;
     body.add(base);
     const cabin = new THREE.Mesh(new THREE.BoxGeometry(1.22, 0.44, 1.38), glassMat);
-    cabin.position.set(0, wheelOffsetY + 0.62, -0.15);
+    cabin.position.set(0, 0.94, -0.15);
     body.add(cabin);
     const cap = new THREE.Mesh(new THREE.BoxGeometry(1.18, 0.07, 1.25), bodyMat);
-    cap.position.set(0, wheelOffsetY + 0.85, -0.15);
+    cap.position.set(0, 1.17, -0.15);
     body.add(cap);
   } else {
-    // Sculpted vintage 1920s–40s Rana luxury motorcar (default).
-    const baseY = isDismantled ? 0.24 : 0.36;
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.32, 0.16, 2.86), darkMat);
+    // When dismantled onto bamboo frame, poles rest at y=0, crossbeams at y=0.09, chassis strictly ABOVE at y=0.22!
+    const baseY = isDismantled ? 0.22 : 0.36;
+    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.30, 0.16, 2.84), darkMat);
     chassis.position.set(0, baseY, 0);
     chassis.castShadow = true;
     body.add(chassis);
 
-    // Sculpted tub + tall vintage hood.
-    const tub = new THREE.Mesh(new THREE.BoxGeometry(1.26, 0.48, 1.56), bodyMat);
-    tub.position.set(0, baseY + 0.30, -0.52);
+    const tub = new THREE.Mesh(new THREE.BoxGeometry(1.24, 0.46, 1.54), bodyMat);
+    tub.position.set(0, baseY + 0.29, -0.52);
     tub.castShadow = true;
     body.add(tub);
 
-    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.92, 0.46, 1.15), bodyMat);
-    hood.position.set(0, baseY + 0.31, 0.78);
+    const hood = new THREE.Mesh(new THREE.BoxGeometry(0.90, 0.44, 1.14), bodyMat);
+    hood.position.set(0, baseY + 0.30, 0.78);
     hood.castShadow = true;
     body.add(hood);
 
-    const hoodTop = new THREE.Mesh(new THREE.CylinderGeometry(0.46, 0.46, 1.14, 16, 1, false, 0, Math.PI), bodyMat);
+    const hoodTop = new THREE.Mesh(new THREE.CylinderGeometry(0.45, 0.45, 1.13, 16, 1, false, 0, Math.PI), bodyMat);
     hoodTop.rotation.set(0, Math.PI / 2, Math.PI / 2);
     hoodTop.scale.set(0.32, 1, 1);
-    hoodTop.position.set(0, baseY + 0.54, 0.78);
+    hoodTop.position.set(0, baseY + 0.52, 0.78);
     body.add(hoodTop);
 
-    // Running boards & sweeping fenders.
     if (!isDismantled) {
-      for (const sx of [-0.70, 0.70]) {
-        const board = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 1.25), darkMat);
+      for (const sx of [-0.69, 0.69]) {
+        const board = new THREE.Mesh(new THREE.BoxGeometry(0.22, 0.06, 1.24), darkMat);
         board.position.set(sx, baseY + 0.04, 0);
         body.add(board);
 
@@ -404,97 +476,113 @@ function makeVehicle(type = 'vintage_car', opts = {}) {
       }
     }
 
-    // Brass radiator grille + glowing twin headlamps.
-    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.48, 0.09), trimMat);
-    grille.position.set(0, baseY + 0.33, 1.38);
+    const grille = new THREE.Mesh(new THREE.BoxGeometry(0.74, 0.46, 0.09), trimMat);
+    grille.position.set(0, baseY + 0.31, 1.36);
     body.add(grille);
 
-    const bumperF = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.36, 12), chromeMat);
+    const bumperF = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 1.32, 12), chromeMat);
     bumperF.rotation.z = Math.PI / 2;
-    bumperF.position.set(0, baseY + 0.05, 1.46);
+    bumperF.position.set(0, baseY + 0.05, 1.44);
     body.add(bumperF);
 
-    for (const sx of [-0.46, 0.46]) {
-      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.09, 0.14, 14), trimMat);
+    for (const sx of [-0.45, 0.45]) {
+      const lamp = new THREE.Mesh(new THREE.CylinderGeometry(0.105, 0.088, 0.14, 14), trimMat);
       lamp.rotation.x = Math.PI / 2;
-      lamp.position.set(sx, baseY + 0.35, 1.32);
-      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.095, 14), lampMat);
-      lens.position.set(sx, baseY + 0.35, 1.40);
-      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.06, 10, 10), tailMat);
-      tail.position.set(sx, baseY + 0.30, -1.32);
+      lamp.position.set(sx, baseY + 0.34, 1.31);
+      const lens = new THREE.Mesh(new THREE.CircleGeometry(0.09, 14), lampMat);
+      lens.position.set(sx, baseY + 0.34, 1.39);
+      const tail = new THREE.Mesh(new THREE.SphereGeometry(0.058, 10, 10), tailMat);
+      tail.position.set(sx, baseY + 0.29, -1.30);
       body.add(lamp, lens, tail);
     }
 
-    // Windshield + seat + steering wheel (convertible open-top look by default).
-    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.36, 0.05), chromeMat);
-    frame.position.set(0, baseY + 0.72, 0.18);
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.34, 0.05), chromeMat);
+    frame.position.set(0, baseY + 0.69, 0.18);
     frame.rotation.x = -0.18;
-    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.28, 0.06), glassMat);
+    const glass = new THREE.Mesh(new THREE.BoxGeometry(1.04, 0.26, 0.06), glassMat);
     glass.position.copy(frame.position);
     glass.rotation.copy(frame.rotation);
     body.add(frame, glass);
 
     const seatMat = mat('#92400e', 'clay');
-    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.24, 0.56), seatMat);
-    seat.position.set(0, baseY + 0.36, -0.58);
-    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.42, 0.16), seatMat);
-    seatBack.position.set(0, baseY + 0.58, -0.82);
+    const seat = new THREE.Mesh(new THREE.BoxGeometry(1.00, 0.22, 0.54), seatMat);
+    seat.position.set(0, baseY + 0.34, -0.58);
+    const seatBack = new THREE.Mesh(new THREE.BoxGeometry(1.00, 0.42, 0.16), seatMat);
+    seatBack.position.set(0, baseY + 0.56, -0.82);
     body.add(seat, seatBack);
 
-    const steer = new THREE.Mesh(new THREE.TorusGeometry(0.15, 0.025, 8, 18), darkMat);
-    steer.position.set(-0.24, baseY + 0.62, -0.04);
+    const steer = new THREE.Mesh(new THREE.TorusGeometry(0.145, 0.024, 8, 18), darkMat);
+    steer.position.set(-0.22, baseY + 0.62, -0.06);
     steer.rotation.x = -0.45;
     body.add(steer);
 
     if (!opts.convertible && !isDismantled) {
-      const roof = new THREE.Mesh(new THREE.BoxGeometry(1.16, 0.08, 1.18), mat('#111827', 'clay'));
-      roof.position.set(0, baseY + 0.94, -0.42);
+      const roof = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.08, 1.16), mat('#111827', 'clay'));
+      roof.position.set(0, baseY + 0.90, -0.42);
       roof.castShadow = true;
       body.add(roof);
-      for (const sx of [-0.52, 0.52]) {
-        const postB = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 0.42, 8), darkMat);
-        postB.position.set(sx, baseY + 0.74, -0.96);
+      for (const sx of [-0.50, 0.50]) {
+        const postB = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.42, 8), darkMat);
+        postB.position.set(sx, baseY + 0.72, -0.94);
         body.add(postB);
       }
     }
 
     if (isDismantled) {
-      // Crossed thick green-tan bamboo carrying poles & rope lashings for the 64-porter trek!
-      const bambooMat = mat('#a16207', 'wood');
+      // Wide exterior bamboo carrying poles at x = +-1.04 (well outside car width 1.30 -> +-0.65).
+      const polesGroup = new THREE.Group();
+      const bambooMat = mat('#b45309', 'wood');
       const ropeMat = mat('#d97706', 'wood');
-      for (const sx of [-0.58, 0.58]) {
-        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.065, 0.072, 4.5, 10), bambooMat);
+
+      for (const sx of [-1.04, 1.04]) {
+        const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.060, 4.7, 10), bambooMat);
         pole.rotation.x = Math.PI / 2;
-        pole.position.set(sx, baseY - 0.08, 0);
+        pole.position.set(sx, 0.0, 0);
         pole.castShadow = true;
-        body.add(pole);
+        polesGroup.add(pole);
       }
       for (const pz of [-0.95, 0.0, 0.95]) {
-        const cross = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.055, 2.35, 10), bambooMat);
+        const cross = new THREE.Mesh(new THREE.CylinderGeometry(0.048, 0.048, 2.22, 10), bambooMat);
         cross.rotation.z = Math.PI / 2;
-        cross.position.set(0, baseY - 0.14, pz);
+        cross.position.set(0, 0.09, pz);
         cross.castShadow = true;
-        body.add(cross);
+        polesGroup.add(cross);
 
-        for (const sx of [-0.58, 0.58]) {
-          const knot = new THREE.Mesh(new THREE.TorusGeometry(0.09, 0.024, 8, 14), ropeMat);
-          knot.position.set(sx, baseY - 0.10, pz);
-          body.add(knot);
+        for (const sx of [-1.04, 1.04]) {
+          const knot = new THREE.Mesh(new THREE.TorusGeometry(0.08, 0.022, 8, 14), ropeMat);
+          knot.position.set(sx, 0.05, pz);
+          polesGroup.add(knot);
         }
       }
+      root.add(polesGroup);
+
       return {
         root,
         body,
+        polesGroup,
         wheels,
         props,
-        seatPos: new THREE.Vector3(-0.22, baseY + 0.35, -0.52),
+        wheelRadius: wheelR,
+        width: 2.18,
+        length: 4.7,
+        seatPos: new THREE.Vector3(-0.22, 0.50, -0.50),
+        porterSlots: [
+          { x: -1.36, z: 1.85, side: -1 },
+          { x: 1.36, z: 1.85, side: 1 },
+          { x: -1.36, z: 0.92, side: -1 },
+          { x: 1.36, z: 0.92, side: 1 },
+          { x: -1.36, z: -0.92, side: -1 },
+          { x: 1.36, z: -0.92, side: 1 },
+          { x: -1.36, z: -1.85, side: -1 },
+          { x: 1.36, z: -1.85, side: 1 },
+        ],
+        carryHeight: 0.96,
+        mountDriver() {},
         spinWheels() {},
       };
     }
   }
 
-  // Grounded 4 spoked rubber wheels at y=0.
-  const wheelR = type === 'bus' ? 0.36 : 0.32;
   const wheelW = 0.16;
   const axX = type === 'bus' ? 0.72 : 0.68;
   const axZ = type === 'bus' ? 1.05 : 0.94;
@@ -517,12 +605,30 @@ function makeVehicle(type = 'vintage_car', opts = {}) {
     wheels.push(wg);
   }
 
+  function mountDriver(actor) {
+    if (!actor || !actor.root) return;
+    if (actor.shadowDisc) actor.shadowDisc.visible = false;
+    actor.leftLeg.visible = false;
+    actor.rightLeg.visible = false;
+    actor.root.scale.setScalar(0.78);
+    actor.root.position.set(-0.22, type === 'bus' ? 0.92 : 0.42, -0.50);
+    actor.root.rotation.set(0, 0, 0);
+    actor.root.userData.ignoreHostVehicle = true;
+    body.add(actor.root);
+  }
+
   return {
     root,
     body,
     wheels,
     props,
-    seatPos: new THREE.Vector3(-0.22, 0.62, -0.52),
+    wheelRadius: wheelR,
+    width: 1.46,
+    length: 2.95,
+    seatPos: new THREE.Vector3(-0.22, 0.42, -0.50),
+    porterSlots: [],
+    carryHeight: 0.96,
+    mountDriver,
     spinWheels(rad) {
       for (const w of wheels) w.rotation.x += rad;
     },
@@ -535,24 +641,25 @@ function makeProp(type, opts = {}) {
   if (type === 'doko_basket') {
     const caneMat = mat('#b45309', 'wood');
     const darkCane = mat('#78350f', 'wood');
-    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.12, 0.54, 14, 1, false), caneMat);
-    cone.position.y = 0.27;
+    const cone = new THREE.Mesh(new THREE.CylinderGeometry(0.30, 0.12, 0.52, 14, 1, false), caneMat);
+    cone.position.y = 0.26;
     cone.castShadow = true;
-    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.32, 0.026, 8, 20), darkCane);
+    const rim = new THREE.Mesh(new THREE.TorusGeometry(0.30, 0.025, 8, 20), darkCane);
     rim.rotation.x = Math.PI / 2;
-    rim.position.y = 0.54;
+    rim.position.y = 0.52;
     g.add(cone, rim);
     if (opts.contents === 'petrol_cans' || opts.contents === 'cargo') {
-      const can = makeProp('petrol_can', { color: '#dc2626' });
+      const can = makeProp('petrol_can', { color: '#dc2626', noShadow: true });
       can.position.set(-0.07, 0.34, 0.02);
-      can.rotation.z = 0.18;
-      can.scale.setScalar(0.85);
-      const can2 = makeProp('petrol_can', { color: '#ea580c' });
-      can2.position.set(0.09, 0.36, -0.04);
-      can2.rotation.z = -0.15;
-      can2.scale.setScalar(0.82);
+      can.rotation.z = 0.16;
+      can.scale.setScalar(0.80);
+      const can2 = makeProp('petrol_can', { color: '#ea580c', noShadow: true });
+      can2.position.set(0.08, 0.36, -0.04);
+      can2.rotation.z = -0.14;
+      can2.scale.setScalar(0.78);
       g.add(can, can2);
     }
+    if (!opts.noShadow) g.add(makeShadowDisc(0.28, 0.28));
   } else if (type === 'petrol_can') {
     const redMat = mat(opts.color || '#dc2626', 'metal');
     const capMat = mat('#facc15', 'gold');
@@ -564,6 +671,30 @@ function makeProp(type, opts = {}) {
     const handle = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.015, 6, 12, Math.PI), redMat);
     handle.position.set(-0.03, 0.35, 0);
     g.add(can, spout, handle);
+    if (!opts.noShadow) g.add(makeShadowDisc(0.20, 0.16));
+  } else if (type === 'spare_wheel') {
+    const tireMat = mat('#111827', 'clay');
+    const trimMat = mat(opts.trimColor || '#fbbf24', 'gold');
+    const tire = new THREE.Mesh(new THREE.CylinderGeometry(0.32, 0.32, 0.16, 20), tireMat);
+    tire.rotation.z = Math.PI / 2;
+    tire.position.y = 0.32;
+    tire.castShadow = true;
+    const rim = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.18, 0.18, 16), trimMat);
+    rim.rotation.z = Math.PI / 2;
+    rim.position.y = 0.32;
+    g.add(tire, rim, makeShadowDisc(0.22, 0.34));
+  } else if (type === 'trestle') {
+    const woodMat = mat('#78350f', 'wood');
+    const top = new THREE.Mesh(new THREE.BoxGeometry(1.5, 0.12, 0.24), woodMat);
+    top.position.y = 0.42;
+    top.castShadow = true;
+    for (const sx of [-0.55, 0.55]) {
+      const leg = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.42, 0.22), woodMat);
+      leg.position.set(sx, 0.21, 0);
+      leg.castShadow = true;
+      g.add(leg);
+    }
+    g.add(top);
   } else if (type === 'roadblock') {
     const legMat = mat('#78350f', 'wood');
     const whiteMat = mat('#f8fafc', 'clay');
@@ -583,6 +714,7 @@ function makeProp(type, opts = {}) {
       stripe.position.set(sx, 0.74, 0);
       g.add(stripe);
     }
+    g.add(makeShadowDisc(0.95, 0.28));
   } else if (type === 'pine_tree') {
     const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.16, 0.8, 10), mat('#5c3a21', 'wood'));
     trunk.position.y = 0.4;
@@ -675,7 +807,7 @@ function makeProp(type, opts = {}) {
     for (let i = 0; i < 6; i++) {
       const a = (i / 6) * Math.PI * 2;
       const st = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.045, 0.62, 10), goldMat);
-      st.position.set(Math.cos(a) * 2.1, 0.31, Math.sin(a) * 2.1);
+      st.position.set(Math.cos(a) * 2.15, 0.31, Math.sin(a) * 2.15);
       g.add(st);
     }
   } else if (type === 'boulder') {
@@ -692,8 +824,8 @@ function makeProp(type, opts = {}) {
       g.add(p);
     }
   } else if (type === 'sign') {
-    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.3, 8), mat('#78350f', 'wood'));
-    post.position.y = 0.65;
+    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1.15, 8), mat('#78350f', 'wood'));
+    post.position.set(0, 0.575, -0.065);
     const cv = document.createElement('canvas');
     cv.width = 256;
     cv.height = 128;
@@ -722,7 +854,7 @@ function makeProp(type, opts = {}) {
       ]
     );
     board.position.y = 1.25;
-    g.add(post, board);
+    g.add(post, board, makeShadowDisc(0.32, 0.22));
   }
 
   return g;
@@ -743,9 +875,8 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   };
   const cfg = worldThemes[kind] || worldThemes.mountain_pass;
   scene.background = new THREE.Color(palette.fog_color && kind === 'dramatic_void' ? palette.fog_color : cfg.skyBot);
-  scene.fog = new THREE.FogExp2(cfg.fog, kind === 'dramatic_void' ? 0.032 : 0.018);
+  scene.fog = new THREE.FogExp2(cfg.fog, kind === 'dramatic_void' ? 0.032 : 0.016);
 
-  // Sky gradient dome.
   const skyCv = document.createElement('canvas');
   skyCv.width = 4;
   skyCv.height = 128;
@@ -763,8 +894,7 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   );
   worldGroup.add(skyDome);
 
-  // Strong multi-point lights so nothing renders dark/murky.
-  const hemi = new THREE.HemisphereLight('#fff7ed', '#1e293b', 1.05);
+  const hemi = new THREE.HemisphereLight('#fff7ed', '#1e293b', 1.08);
   worldGroup.add(hemi);
 
   const sun = new THREE.DirectionalLight(cfg.sun, cfg.sunInt);
@@ -784,7 +914,6 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   rim.position.set(-4.5, 4.0, -6.5);
   worldGroup.add(rim);
 
-  // Ground plane at y = 0.
   const groundMat = mat(cfg.ground, kind === 'durbar_street' ? 'cobble' : kind === 'palace_museum' ? 'stone' : 'grass');
   const ground = new THREE.Mesh(new THREE.CircleGeometry(36, 48), groundMat);
   ground.rotation.x = -Math.PI / 2;
@@ -794,9 +923,8 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   const animatedItems = [];
 
   if (kind === 'mountain_pass' || kind === 'hill_village') {
-    // Winding mountain trail strip + Himalayan peaks + pines + drifting clouds.
-    const trail = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.04, 28), mat(cfg.trail, 'dirt'));
-    trail.position.set(0, 0.02, 0);
+    const trail = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.01, 28), mat(cfg.trail, 'dirt'));
+    trail.position.set(0, 0.005, 0);
     trail.receiveShadow = true;
     worldGroup.add(trail);
 
@@ -805,13 +933,14 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
     for (let i = -3; i <= 3; i++) {
       const h = 7.5 + (Math.abs(i) % 3) * 2.6;
       const peak = new THREE.Mesh(new THREE.ConeGeometry(4.4, h, 5), rockMat);
-      peak.position.set(i * 4.5, h * 0.42, -18 - (Math.abs(i) % 2) * 3.5);
+      peak.position.set(i * 4.5, h * 0.42, -19 - (Math.abs(i) % 2) * 3.5);
       const cap = new THREE.Mesh(new THREE.ConeGeometry(1.9, h * 0.36, 5), snowMat);
       cap.position.set(i * 4.5, h * 0.74, peak.position.z);
       worldGroup.add(peak, cap);
     }
 
-    for (const [tx, tz, sc] of [[-3.1, -3.5, 0.9], [3.2, -4.2, 1.05], [-3.8, -8.0, 1.2], [3.9, -9.2, 1.15]]) {
+    // Keep trees and rocks cleanly outside foreground action lanes (|x| >= 3.4).
+    for (const [tx, tz, sc] of [[-3.8, -4.5, 0.95], [3.8, -5.2, 1.05], [-4.2, -9.5, 1.2], [4.2, -10.2, 1.15]]) {
       const tree = makeProp('pine_tree');
       tree.position.set(tx, 0, tz);
       tree.scale.setScalar(sc);
@@ -820,50 +949,50 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
 
     for (let c = 0; c < 4; c++) {
       const cloud = makeProp('cloud');
-      cloud.position.set(-8 + c * 5.2, 6.2 + (c % 2) * 1.1, -13 - c * 1.5);
+      cloud.position.set(-8 + c * 5.2, 6.4 + (c % 2) * 1.1, -14 - c * 1.5);
       cloud.scale.setScalar(1.3);
       worldGroup.add(cloud);
       animatedItems.push({ obj: cloud, baseX: cloud.position.x, speed: 0.25 + c * 0.05 });
     }
   } else if (kind === 'durbar_street') {
-    const road = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.04, 24), mat('#64748b', 'cobble'));
-    road.position.y = 0.02;
+    const road = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.01, 26), mat('#64748b', 'cobble'));
+    road.position.y = 0.005;
     road.receiveShadow = true;
     worldGroup.add(road);
 
     const palace = makeProp('rana_palace');
-    palace.position.set(0, 0, -10.5);
+    palace.position.set(0, 0, -11.0);
     worldGroup.add(palace);
 
     const templeL = makeProp('pagoda_temple');
-    templeL.position.set(-4.2, 0, -5.8);
+    templeL.position.set(-4.6, 0, -6.5);
     templeL.scale.setScalar(0.85);
     const lampR = makeProp('street_lamp');
-    lampR.position.set(2.2, 0, -2.5);
+    lampR.position.set(3.2, 0, -3.5);
     const lampL = makeProp('street_lamp');
-    lampL.position.set(-2.2, 0, -2.5);
+    lampL.position.set(-3.2, 0, -3.5);
     worldGroup.add(templeL, lampR, lampL);
   } else if (kind === 'palace_museum') {
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 7.5, 0.4), mat('#1e293b', 'stone'));
-    backWall.position.set(0, 3.75, -7.5);
+    backWall.position.set(0, 3.75, -8.5);
     worldGroup.add(backWall);
     const ped = makeProp('pedestal');
     worldGroup.add(ped);
-    for (const sx of [-3.4, 3.4]) {
+    for (const sx of [-3.6, 3.6]) {
       const col = new THREE.Mesh(new THREE.CylinderGeometry(0.28, 0.32, 6.5, 16), mat('#e2e8f0', 'stone'));
-      col.position.set(sx, 3.25, -4.5);
+      col.position.set(sx, 3.25, -5.2);
       worldGroup.add(col);
     }
     const spot = new THREE.SpotLight('#fffbeb', 4.5, 16, Math.PI / 5, 0.45);
     spot.position.set(0, 6.5, 1.5);
     worldGroup.add(spot);
   } else if (kind === 'night_runway') {
-    const runway = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.04, 30), mat('#334155', 'asphalt'));
-    runway.position.y = 0.02;
+    const runway = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.01, 30), mat('#334155', 'asphalt'));
+    runway.position.y = 0.005;
     runway.receiveShadow = true;
     worldGroup.add(runway);
     for (let z = 3; z >= -14; z -= 2.8) {
-      for (const sx of [-1.95, 1.95]) {
+      for (const sx of [-2.05, 2.05]) {
         const lt = new THREE.Mesh(new THREE.SphereGeometry(0.08, 8, 8), mat(z % 2 === 0 ? '#38bdf8' : '#fbbf24', 'emissive'));
         lt.position.set(sx, 0.08, z);
         worldGroup.add(lt);
@@ -875,8 +1004,8 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
     ring.position.y = 1.6;
     worldGroup.add(ring);
   } else {
-    const ring = new THREE.Mesh(new THREE.TorusGeometry(2.6, 0.06, 12, 48), mat(palette.accent_primary || '#fbbf24', 'emissive'));
-    ring.position.set(0, 2.1, -4.5);
+    const ring = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.06, 12, 48), mat(palette.accent_primary || '#fbbf24', 'emissive'));
+    ring.position.set(0, 2.2, -5.8);
     worldGroup.add(ring);
   }
 
@@ -898,7 +1027,9 @@ export const kit = {
   easeOutBack,
   smoothstep,
   mat,
+  makeShadowDisc,
   makeActor,
+  mountDoko,
   makeVehicle,
   makeProp,
   makeWorld,

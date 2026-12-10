@@ -257,18 +257,19 @@ def _decode_jpeg_stats(frames_b64: list[str]) -> tuple[float, float, float, byte
 
 def probe_3d_storyboard_scenes(
     scene_entries: list[dict],
-    scenes_dir: str | Path,
+    scenes_dir: str | Path | None = None,
     palette: dict | None = None,
     width: int = 360,
     height: int = 640,
+    style_bible: dict | None = None,
 ) -> dict[int, dict]:
-    """Run each generated scene module in headless Metal Chrome at 3 progress points and measure pixels."""
+    """Run each scene in headless Metal Chrome at 3 progress points and verify motion + zero collisions."""
     if not scene_entries:
         return {}
 
     results: dict[int, dict] = {}
-    scenes_path = Path(scenes_dir)
-    with _LocalAssetServer(RENDERER_DIR, extra_mounts={"/run_scenes/": scenes_path}) as server:
+    extra_mounts = {"/run_scenes/": Path(scenes_dir)} if scenes_dir else None
+    with _LocalAssetServer(RENDERER_DIR, extra_mounts=extra_mounts) as server:
         url = f"http://127.0.0.1:{server.port}/storyboard.html"
         with sync_playwright() as p:
             browser = _launch_chrome(p)
@@ -282,18 +283,25 @@ def probe_3d_storyboard_scenes(
                 for entry in scene_entries:
                     idx = int(entry["index"])
                     filename = entry.get("module_file") or f"scene_{idx:02d}.js"
-                    mod_url = f"/run_scenes/{filename}"
+                    mod_url = entry.get("module_url") or f"/run_scenes/{filename}"
                     dur = float(entry.get("duration") or max(0.5, float(entry.get("end", 4.0)) - float(entry.get("start", 0.0))))
+                    meta = {
+                        **entry,
+                        "duration": dur,
+                        "palette": palette or entry.get("palette") or {},
+                        "style_bible": style_bible or entry.get("style_bible") or {},
+                    }
                     console_errors.clear()
                     res = page.evaluate(
                         "([u, m, w, h]) => window.probeScene(u, m, w, h)",
-                        [mod_url, {"duration": dur, "palette": palette or {}}, width, height],
+                        [mod_url, meta, width, height],
                     )
                     if not res or not res.get("ok"):
                         err = (res or {}).get("error") or ("; ".join(console_errors) if console_errors else "unknown probe error")
                         results[idx] = {
                             "ok": False,
                             "error": str(err)[:500],
+                            "collisions": list((res or {}).get("collisions") or []),
                             "std_min": 0.0,
                             "mean": 0.0,
                             "motion_diff": 0.0,
@@ -313,6 +321,7 @@ def probe_3d_storyboard_scenes(
                     results[idx] = {
                         "ok": len(issues) == 0,
                         "error": "; ".join(issues) if issues else None,
+                        "collisions": [],
                         "std_min": round(std_min, 2),
                         "mean": round(mean_val, 2),
                         "motion_diff": round(motion_diff, 2),
@@ -390,9 +399,9 @@ def render_3d_storyboard_video(
     ]
 
     cover_t = _pick_storyboard_cover_timestamp(storyboard_config, duration)
-    scenes_path = Path(scenes_dir)
+    extra_mounts = {"/run_scenes/": Path(scenes_dir)} if scenes_dir else None
 
-    with _LocalAssetServer(RENDERER_DIR, extra_mounts={"/run_scenes/": scenes_path}) as server, tempfile.TemporaryFile() as stderr_file:
+    with _LocalAssetServer(RENDERER_DIR, extra_mounts=extra_mounts) as server, tempfile.TemporaryFile() as stderr_file:
         url = f"http://127.0.0.1:{server.port}/storyboard.html"
         with sync_playwright() as p:
             browser = _launch_chrome(p)

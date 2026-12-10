@@ -135,7 +135,7 @@ export async function createCardRig(scene, turns, palette = {}) {
       const remain = Math.max(0, activeTurn.end - t);
       const popIn = easeOutBack(elapsed / 0.26);
       const popOut = remain < 0.16 ? Math.max(0, remain / 0.16) : 1.0;
-      const s = popIn * popOut * (entry.hasPhoto ? 0.48 : 0.45);
+      const s = popIn * popOut * (entry.hasPhoto ? 0.44 : 0.38);
 
       photoWrap.visible = entry.hasPhoto;
       statWrap.visible = !entry.hasPhoto;
@@ -147,9 +147,9 @@ export async function createCardRig(scene, turns, palette = {}) {
         statPlane.material.needsUpdate = true;
       }
 
-      // Position card cleanly at z=-2.05 in upper safe zone (~14-34% from top under 34deg FOV).
+      // Position card cleanly in top safe zone so it never overlaps subjects' faces/hats.
       camera.updateMatrixWorld();
-      const localOffset = new THREE.Vector3(0, 0.36 + Math.sin(t * 2.5) * 0.01, -2.05);
+      const localOffset = new THREE.Vector3(0, 0.43 + Math.sin(t * 2.5) * 0.008, -2.05);
       cardGroup.position.copy(localOffset.applyMatrix4(camera.matrixWorld));
       cardGroup.quaternion.copy(camera.quaternion);
       cardGroup.rotateY(Math.sin(t * 2.1) * 0.06);
