@@ -69,4 +69,45 @@ def test_build_3d_scene_blueprint_falls_back_cleanly_on_llm_error(monkeypatch):
 
     assert len(bp["characters"]) == 1
     assert bp["characters"][0]["side"] == "center"
-    assert bp["turns"][0]["camera"] in director_3d_service.VALID_CAMERAS
+    assert bp["turns"][0]["camera"] in director_3d_service.SOLO_CAMERAS
+
+
+def test_build_3d_scene_blueprint_solo_narrative_forces_centered_varied_cameras(monkeypatch, tmp_path):
+    photo_path = tmp_path / "car.png"
+    Image.new("RGB", (600, 400), (120, 140, 160)).save(photo_path)
+
+    monkeypatch.setattr(
+        director_3d_service,
+        "_ask_director_json",
+        lambda prompt: {
+            "environment": "durbar_courtyard",
+            "characters": [{"id": "narrator", "side": "left", "hat": "dhaka_topi"}],
+            "turns": [
+                {"index": 0, "camera": "closeup_left", "real_search": "Old car Nepal"},
+                {"index": 1, "camera": "ots_right"},
+                {"index": 2, "camera": "closeup_center"},
+                {"index": 3, "camera": "closeup_center"},
+            ],
+        },
+    )
+    monkeypatch.setattr(
+        director_3d_service,
+        "resolve_3d_real_media",
+        lambda turns, run_path: {0: {"path": str(photo_path), "title": "First Car"}},
+    )
+
+    timings = [
+        {"speaker_id": "narrator", "start": 0.0, "end": 2.0, "text": "Scene 1"},
+        {"speaker_id": "narrator", "start": 2.0, "end": 4.0, "text": "Scene 2"},
+        {"speaker_id": "narrator", "start": 4.0, "end": 6.0, "text": "Scene 3"},
+        {"speaker_id": "narrator", "start": 6.0, "end": 8.0, "text": "Scene 4"},
+    ]
+    bp = director_3d_service.build_3d_scene_blueprint("Story", timings, run_path=str(tmp_path))
+
+    assert len(bp["characters"]) == 1
+    assert bp["characters"][0]["side"] == "center"
+    cams = [t["camera"] for t in bp["turns"]]
+    assert all(c in director_3d_service.SOLO_CAMERAS for c in cams)
+    assert all(c not in ("closeup_left", "closeup_right", "ots_left", "ots_right") for c in cams)
+    assert all(cams[i] != cams[i - 1] for i in range(1, len(cams)))
+    assert bp["turns"][0]["photo_data_uri"].startswith("data:image/jpeg;base64,")

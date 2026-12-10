@@ -660,13 +660,35 @@ def _generate_3d_stage(
                 existing = json.loads(credits_path.read_text(encoding="utf-8")) if credits_path.exists() else []
                 existing += [item["credit"] for item in real_media.values() if item.get("credit")]
                 credits_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
-        scene_config = build_3d_scene_blueprint(
-            story_or_dialogue,
-            turn_timings,
-            real_media=real_media,
-            visual_style=visual_style,
-            additional_prompt=additional_prompt,
-        )
+        try:
+            scene_config = build_3d_scene_blueprint(
+                story_or_dialogue,
+                turn_timings,
+                real_media=real_media,
+                visual_style=visual_style,
+                additional_prompt=additional_prompt,
+                run_path=run_path,
+            )
+        except TypeError:
+            scene_config = build_3d_scene_blueprint(
+                story_or_dialogue,
+                turn_timings,
+                real_media=real_media,
+                visual_style=visual_style,
+                additional_prompt=additional_prompt,
+            )
+        if not real_media:
+            real_3d_path = output_dir / "real_media_3d.json"
+            if real_3d_path.exists():
+                loaded_media = json.loads(real_3d_path.read_text(encoding="utf-8"))
+                credits_path = output_dir / "references.json"
+                existing = json.loads(credits_path.read_text(encoding="utf-8")) if credits_path.exists() else []
+                for item in loaded_media.values():
+                    credit = item.get("credit") if isinstance(item, dict) else None
+                    if credit and credit not in existing:
+                        existing.append(credit)
+                if existing:
+                    credits_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
         scene_cfg_path.write_text(json.dumps(scene_config, ensure_ascii=False, indent=2), encoding="utf-8")
 
     render_3d_video(scene_config, lipsync_data, scene_3d_mp4, cover_frame_path=cover_3d_png)
@@ -767,6 +789,9 @@ def run_pipeline_v1(
                 turn_timings = _build_narrative_turn_timings(
                     scenes, subtitles, audio_filepath, total_audio_duration.total_seconds()
                 )
+                timings_path = Path(run_path) / settings.OUTPUT_PATH / "turn_timings.json"
+                timings_path.parent.mkdir(parents=True, exist_ok=True)
+                timings_path.write_text(json.dumps(turn_timings, ensure_ascii=False, indent=2), encoding="utf-8")
             run_store.upsert_run(current_run_id, status="audio_ready")
 
             scene_3d_mp4, cover_3d_png = _generate_3d_stage(

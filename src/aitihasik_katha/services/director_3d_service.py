@@ -27,9 +27,21 @@ VALID_HATS = ("dhaka_topi", "bhadgaunle_topi", "royal_crown", "headphones", "non
 VALID_CAMERAS = (
     "closeup_left",
     "closeup_right",
+    "closeup_center",
+    "medium_center",
+    "angle_left",
+    "angle_right",
     "ots_left",
     "ots_right",
     "two_shot",
+    "crash_zoom",
+    "orbit_reveal",
+)
+SOLO_CAMERAS = (
+    "medium_center",
+    "closeup_center",
+    "angle_left",
+    "angle_right",
     "crash_zoom",
     "orbit_reveal",
 )
@@ -77,11 +89,12 @@ Return ONLY a JSON object with this exact shape:
   "turns": [
     {{
       "index": 0,
-      "camera": "one of: closeup_left, closeup_right, ots_left, ots_right, two_shot, crash_zoom, orbit_reveal",
+      "camera": "one of: closeup_left, closeup_right, closeup_center, medium_center, angle_left, angle_right, ots_left, ots_right, two_shot, crash_zoom, orbit_reveal",
       "expression": "one of: neutral, shocked, smug, angry, laughing, confused, whispering",
       "gesture": "one of: talk, lean_in, shrug, point, nod, facepalm, table_slam",
       "card_title": "short 1-4 word bold stat/date popup, or null",
-      "card_subtitle": "short supporting phrase, or null"
+      "card_subtitle": "short supporting phrase, or null",
+      "real_search": "3-5 word English Wikimedia Commons photo query for a real landmark/person/artifact, or null"
     }}
   ]
 }}
@@ -91,7 +104,8 @@ Directing rules:
 - If the topic or user direction suggests modern Nepali friends at a tea shop, set `environment` to "chiya_pasal" and give at least one character a "dhaka_topi" or modern hoodie + "headphones".
 - For historical palace/royalty scenes, use "durbar_courtyard" and "royal_crown" or "bhadgaunle_topi".
 - Dynamically vary `camera`: start Turn 0 on "two_shot" or "crash_zoom", cut between `closeup_left`/`ots_right` when Left speaks and `closeup_right`/`ots_left` when Right speaks, and hit `crash_zoom` on shocking twists.
-- Avoid consecutive identical camera angles if two different speakers trade turns.
+- When there is only 1 solo character (`side: "center"`), ALWAYS use centered solo angles (`medium_center`, `closeup_center`, `angle_left`, `angle_right`, `crash_zoom`, `orbit_reveal`) and never `closeup_left`/`closeup_right`/`ots_left`/`ots_right`.
+- Avoid consecutive identical camera angles if two different speakers trade turns (or across consecutive solo turns).
 - Keep `card_title` on at most 3–5 impactful turns (and preserve existing card_title values if strong).
 """
 
@@ -241,6 +255,7 @@ def build_3d_scene_blueprint(
     real_media: dict[int, dict] | None = None,
     visual_style: str = "realistic",
     additional_prompt: str | None = None,
+    run_path: str | None = None,
 ) -> dict:
     """Create the full `scene_3d.json` specification consumed by Three.js (`studio.html`)."""
     real_media = real_media or {}
@@ -347,6 +362,9 @@ def build_3d_scene_blueprint(
             }
         )
 
+    if len(characters) == 1:
+        characters[0]["side"] = "center"
+
     char_side_by_id = {c["id"]: c["side"] for c in characters}
     llm_turns = {
         int(t["index"]): t
@@ -354,6 +372,19 @@ def build_3d_scene_blueprint(
         if isinstance(t, dict) and "index" in t
     }
 
+    if not real_media and run_path:
+        if any(str(t.get("real_search") or "").strip() for t in llm_turns.values()):
+            search_turns = [
+                {
+                    "text": t["text"],
+                    "real_search": (str(llm_turns.get(t["index"], {}).get("real_search") or "").strip() or None),
+                }
+                for t in turns_summary
+            ]
+            real_media = resolve_3d_real_media(search_turns, run_path)
+
+    solo_mode = len(characters) == 1
+    prev_cam: str | None = None
     directed_turns: list[dict] = []
     for idx, timing in enumerate(turn_timings):
         sid = timing["speaker_id"]
@@ -363,14 +394,20 @@ def build_3d_scene_blueprint(
 
         # Resolve speaker-specific closeup/OTS camera names.
         raw_cam = str(llm_t.get("camera") or meta.get("camera") or "closeup_speaker")
-        if raw_cam == "closeup_speaker":
-            raw_cam = f"closeup_{side}" if side in ("left", "right") else "closeup_left"
-        elif raw_cam == "ots_speaker":
-            raw_cam = f"ots_{side}" if side in ("left", "right") else "two_shot"
-        if raw_cam not in VALID_CAMERAS:
-            raw_cam = f"closeup_{side}" if side in ("left", "right") else "two_shot"
-        if len(characters) == 1 and raw_cam in ("closeup_right", "ots_left", "ots_right"):
-            raw_cam = "two_shot" if idx % 3 == 0 else "closeup_left"
+        if solo_mode:
+            if raw_cam not in SOLO_CAMERAS:
+                raw_cam = SOLO_CAMERAS[idx % len(SOLO_CAMERAS)]
+            if idx > 0 and raw_cam == prev_cam:
+                next_pos = (SOLO_CAMERAS.index(raw_cam) + 1) % len(SOLO_CAMERAS)
+                raw_cam = SOLO_CAMERAS[next_pos]
+        else:
+            if raw_cam == "closeup_speaker":
+                raw_cam = f"closeup_{side}" if side in ("left", "right") else "closeup_left"
+            elif raw_cam == "ots_speaker":
+                raw_cam = f"ots_{side}" if side in ("left", "right") else "two_shot"
+            if raw_cam not in VALID_CAMERAS:
+                raw_cam = f"closeup_{side}" if side in ("left", "right") else "two_shot"
+        prev_cam = raw_cam
 
         expr = str(llm_t.get("expression") or meta.get("expression") or "neutral")
         if expr not in VALID_EXPRESSIONS:
