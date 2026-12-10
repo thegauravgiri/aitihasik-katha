@@ -99,7 +99,9 @@ def _invoke(messages: list) -> object:
     return _get_llm().invoke(messages)
 
 
-def generate_caption(story: str, language: str | None = None) -> str:
+def generate_caption(
+    story: str, language: str | None = None, additional_prompt: str | None = None
+) -> str:
     lang = (language or settings.LANGUAGE or "ne").lower()
     if lang == "en":
         prompt_text = CAPTION_PROMPT_EN
@@ -107,6 +109,12 @@ def generate_caption(story: str, language: str | None = None) -> str:
         prompt_text = CAPTION_PROMPT_HI
     else:
         prompt_text = CAPTION_PROMPT
+
+    if additional_prompt and additional_prompt.strip():
+        prompt_text = (
+            f"{prompt_text}\n\nAdditional user direction (match this tone/style strictly): "
+            f"{additional_prompt.strip()}"
+        )
 
     messages = [
         SystemMessage(prompt_text),

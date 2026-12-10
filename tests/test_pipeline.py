@@ -507,3 +507,40 @@ def test_pipeline_accepts_language_option(wired_pipeline, monkeypatch):
     pipeline.run_pipeline_v1(topic="test", run_id="english-run", language="en")
     assert passed_lang == ["en"]
 
+
+def test_pipeline_forwards_additional_prompt_and_music_and_cli_flags(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["run", "--prompt", "make a brain rot content", "--music", "phonk beat"])
+    assert args.prompt == "make a brain rot content"
+    assert args.music == "phonk beat"
+
+    tmp_path, _ = wired_pipeline
+    seen = {}
+
+    def _write_story(topic=None, language=None, additional_prompt=None):
+        seen["story_prompt"] = additional_prompt
+        return Story(text="one two three. four five six.", plan={"seconds": 45, "reason": "r", "target_words": 99})
+
+    def _bgm(topic=None, story=None, plan=None, output_path=None, additional_prompt=None, visual_style=None, music_override=None):
+        seen["music_prompt"] = additional_prompt
+        seen["music_override"] = music_override
+        return None
+
+    monkeypatch.setattr(pipeline, "write_story", _write_story)
+    monkeypatch.setattr(pipeline, "get_background_music", _bgm)
+
+    pipeline.run_pipeline_v1(
+        topic="test",
+        run_id="prompt-run",
+        additional_prompt="make a brain rot content",
+        music="none",
+    )
+
+    assert seen["story_prompt"] == "make a brain rot content"
+    assert seen["music_prompt"] == "make a brain rot content"
+    assert seen["music_override"] == "none"
+    saved = tmp_path / "prompt-run" / settings.OUTPUT_PATH / "user_prompt.txt"
+    assert saved.read_text(encoding="utf-8") == "make a brain rot content"
+

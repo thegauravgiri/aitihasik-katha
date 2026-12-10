@@ -18,6 +18,9 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     CHAT_MODEL: str = ""
     AUDIO_MODEL: str = ""
+    # Bespoke instrumental background music generation model (Google Lyria via Interactions API).
+    MUSIC_MODEL: str = "lyria-3.5"
+    USE_AI_MUSIC: bool = True
     # Animates each scene's opening frame (Veo image-to-video).
     VIDEO_MODEL: str = "veo-3.1-lite-generate-preview"
     # Tried when VIDEO_MODEL blocks a scene (safety filters). Empty to skip straight to a camera move over the still.
@@ -89,6 +92,8 @@ class Settings(BaseSettings):
     # Royalty-free tracks (mp3/wav/m4a) dropped in this folder are mixed in quietly under the voice-over.
     BACKGROUND_MUSIC_DIR: str = "data/music"
     BACKGROUND_MUSIC_VOLUME: float = 0.10
+    # Target BGM-to-voice RMS ratio (~-17 dB) before sidechain speech ducking.
+    BACKGROUND_MUSIC_TARGET_RATIO: float = 0.14
 
     # --- Run output layout ---
     RUNS_PATH: str = "runs/"

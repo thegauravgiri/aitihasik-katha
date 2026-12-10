@@ -129,3 +129,13 @@ def test_boring_and_cringe_parts_are_extracted(monkeypatch):
     assert review.cringe_or_preachy_parts == ["moralizing sentence"]
     assert review.actionable_rewrite_notes == ["make it thrilling"]
     assert review.is_too_damn_good is False
+
+
+def test_additional_prompt_is_injected_into_review_prompt(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(review_service, "ask_json", lambda prompt: prompts.append(prompt) or {})
+
+    review_service.review_story("t", "s", "b", additional_prompt="make a brain rot content that will go viral")
+
+    assert "make a brain rot content that will go viral" in prompts[0]
+    assert "USER DIRECTION COMPLIANCE" in prompts[0]

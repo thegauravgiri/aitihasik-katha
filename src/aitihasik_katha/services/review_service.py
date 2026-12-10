@@ -12,6 +12,9 @@ Target Audience: {audience_desc}
 
 Topic: {topic}
 
+Additional user direction (highest priority; follow strictly if provided):
+{user_direction}
+
 Research brief:
 {research}
 
@@ -66,6 +69,11 @@ EVALUATION CRITERIA & STRICT GUARDRAILS:
    - "virality_score": Number between 1.0 and 10.0 reflecting viral potential, retention power, and shareability.
    - "is_too_damn_good": true ONLY IF virality_score >= 8.5, weak_hook is false, audience_perspective_fault is "", too_educational is false, boring_or_lecture_parts is empty, cringe_or_preachy_parts is empty, unsupported_claims is empty, and missing_cta is false.
    - "actionable_rewrite_notes": Punchy, specific instructions on how to transform the script into an unskippable 10/10 masterpiece.
+
+8. USER DIRECTION COMPLIANCE (WHEN PROVIDED):
+   - If "Additional user direction" is provided (not "(none)"), the script MUST faithfully follow that style, tone, or rule (for example, brainrot, meme pacing, Gen-Z humor, chaotic delivery).
+   - Do NOT penalize slang, meme pacing, or chaotic humor explicitly requested by the user as "cringe_or_preachy_parts", "confusing_parts", or "weak_hook".
+   - If the script ignores or dilutes the user's explicit direction, record a specific fix in "actionable_rewrite_notes" and set "is_too_damn_good": false.
 """
 
 
@@ -101,11 +109,16 @@ def _strings(value) -> list[str]:
 
 @retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
 def review_story(
-    topic: str | None, story: str, research_brief: str, language: str = "ne"
+    topic: str | None,
+    story: str,
+    research_brief: str,
+    language: str = "ne",
+    additional_prompt: str | None = None,
 ) -> Review:
     audience_desc = _audience_description(language)
     prompt = REVIEW_PROMPT.format(
         topic=topic or "(none)",
+        user_direction=(additional_prompt or "").strip() or "(none)",
         research=research_brief or "(none)",
         story=story,
         language=language,

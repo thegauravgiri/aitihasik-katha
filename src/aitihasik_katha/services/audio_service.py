@@ -15,11 +15,9 @@ VOICE_PROMPTS = [
     "Clear, engaging storytelling voice with a fast pace, confident tone, crisp pronunciation, and strong emphasis on hook words for high retention.",
     "Cinematic documentary-style voice with a fast pace, authoritative tone, sharp articulation, and impactful emphasis on key moments.",
     "High-energy viral shorts voice with fast-paced delivery, dynamic rhythm, strong hooks, and punchy emphasis to retain attention instantly.",
-    "Clear educational voice with a fast pace, confident tone, precise pronunciation, and structured emphasis for quick understanding.",
     "Dramatic storytelling voice with a fast pace, mysterious tone, cinematic flow, and suspense-driven emphasis.",
     "Smooth but engaging narration voice with a fast pace, warm tone, and clear articulation designed for continuous attention.",
     "Epic cinematic voice with a fast pace, powerful tone, strong dramatic emphasis, and trailer-like intensity.",
-    "Neutral professional voice with a fast pace, clear articulation, and factual delivery suitable for concise historical explanations.",
     "Hook-optimized voice with fast opening delivery, sharp clarity, and strong emphasis on curiosity-driven words to grab attention immediately.",
     "Natural creator-style voice with a fast, expressive tone, smooth flow, and engaging emphasis for viral storytelling content.",
 ]
@@ -53,10 +51,20 @@ def _synthesize_speech(
     )
 
 
-def generate_audio(text: str, output_path: str, language: str | None = None) -> str:
+def generate_audio(
+    text: str,
+    output_path: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> str:
     """Generate an MP3 audio file from plain text narration in the selected language."""
     settings.require("AUDIO_MODEL")
     voice_prompt = random.choice(VOICE_PROMPTS)
+    if additional_prompt and additional_prompt.strip():
+        voice_prompt = (
+            f"{voice_prompt} Adapt vocal delivery and energy to match this creative direction: "
+            f"{additional_prompt.strip()[:250]}"
+        )
     logger.info("Using voice prompt: %s", voice_prompt)
 
     lang = (language or settings.LANGUAGE or "ne").lower()

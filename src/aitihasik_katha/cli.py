@@ -45,6 +45,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Language for narration, captions, and audio: ne (Nepali), en (English), hi (Hindi) (default: LANGUAGE)",
     )
     pipeline_cmd.add_argument(
+        "--prompt",
+        "-p",
+        default=None,
+        help="Additional creative direction, style rules, or tone instructions passed to the AI "
+        "(e.g. 'make a brain rot content that will go viral')",
+    )
+    pipeline_cmd.add_argument(
+        "--music",
+        default=None,
+        help="Background music override: audio file path, 'none' to disable, or custom style prompt",
+    )
+    pipeline_cmd.add_argument(
         "--publish",
         action="store_true",
         help="Post to Instagram as soon as the video is made (default: stop for review, then use "
@@ -118,7 +130,14 @@ def main() -> None:
             settings.VIDEO_MODEL = args.video_model
         if args.publish:
             settings.AUTO_PUBLISH = True
-        run_pipeline_v1(topic=args.topic, run_id=args.run_id, visual_style=args.style, language=args.language)
+        run_pipeline_v1(
+            topic=args.topic,
+            run_id=args.run_id,
+            visual_style=args.style,
+            language=args.language,
+            additional_prompt=args.prompt,
+            music=args.music,
+        )
         return
 
     if args.command == "list":

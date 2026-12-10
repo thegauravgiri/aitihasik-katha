@@ -371,3 +371,34 @@ def test_build_reels_caption_clip_produces_clean_subtitle():
         assert tuple(caption.size) == (720, 1280)
     finally:
         caption.close()
+
+
+def test_mix_background_music_ducks_under_active_speech(tmp_path):
+    import numpy as np
+    from moviepy import AudioArrayClip
+    from aitihasik_katha.services.video_service import _mix_background_music
+
+    fps = 44100
+    # Voice: 1.5s silence + 1.5s active 440Hz speech + 1.5s silence
+    silence = np.zeros((int(1.5 * fps), 2), dtype=np.float64)
+    speech_t = np.arange(int(1.5 * fps)) / fps
+    speech = (0.4 * np.sin(2 * np.pi * 440 * speech_t))[:, None].repeat(2, 1)
+    voice_arr = np.concatenate([silence, speech, silence], axis=0)
+    voice_clip = AudioArrayClip(voice_arr, fps=fps)
+
+    # Constant 300Hz BGM clip (kept below the 2.4kHz vocal pocket)
+    bgm_t = np.arange(int(2.0 * fps)) / fps
+    bgm_arr = (0.3 * np.sin(2 * np.pi * 300 * bgm_t))[:, None].repeat(2, 1)
+    bgm_path = str(tmp_path / "bgm.wav")
+    AudioArrayClip(bgm_arr, fps=fps).write_audiofile(bgm_path, logger=None)
+
+    mixed = _mix_background_music(bgm_path, duration=4.5, voice_clip=voice_clip, fps=fps)
+    try:
+        out = mixed.to_soundarray(fps=fps)
+        # Middle speech window [2.0s..2.5s] should be noticeably quieter than pause window [1.1s..1.35s]
+        pause_rms = float(np.sqrt(np.mean(out[int(1.1 * fps):int(1.35 * fps)] ** 2)))
+        speech_rms = float(np.sqrt(np.mean(out[int(2.0 * fps):int(2.5 * fps)] ** 2)))
+        assert pause_rms > speech_rms * 1.3
+    finally:
+        mixed.close()
+        voice_clip.close()

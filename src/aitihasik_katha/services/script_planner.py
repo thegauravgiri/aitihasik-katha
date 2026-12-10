@@ -24,6 +24,9 @@ reward, so never pad: every extra 15 seconds must add new information the viewer
 
 Topic: {topic}
 
+Additional user direction (highest priority; follow strictly for tone, format, and angle):
+{user_direction}
+
 Source material:
 {material}
 
@@ -87,9 +90,12 @@ class ScriptPlan:
 
 
 @retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
-def _ask_for_plan(topic: str | None, material: str) -> ScriptPlan:
+def _ask_for_plan(
+    topic: str | None, material: str, additional_prompt: str | None = None
+) -> ScriptPlan:
     data = ask_json(PLAN_PROMPT.format(
         topic=topic or "(none: judge it from the source material)",
+        user_direction=(additional_prompt or "").strip() or "(none)",
         material=material or "(none)",
         low=MIN_SECONDS,
         high=MAX_SECONDS,
@@ -106,11 +112,16 @@ def _ask_for_plan(topic: str | None, material: str) -> ScriptPlan:
     )
 
 
-def plan_script(topic: str | None, research_brief: str, archive: str = "") -> ScriptPlan:
+def plan_script(
+    topic: str | None,
+    research_brief: str,
+    archive: str = "",
+    additional_prompt: str | None = None,
+) -> ScriptPlan:
     """How long the video should be for this topic. A planning failure falls back to the default
     length: a typical video beats a failed run."""
     try:
-        return _ask_for_plan(topic, research_brief or archive[:3000])
+        return _ask_for_plan(topic, research_brief or archive[:3000], additional_prompt=additional_prompt)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Script planning failed, using %ss: %s", DEFAULT_SECONDS, exc)
         return ScriptPlan(DEFAULT_SECONDS, "default length (planning failed)")

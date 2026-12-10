@@ -40,16 +40,24 @@ def _run_path(run_id: str) -> str:
     return os.path.join(settings.RUNS_PATH, run_id)
 
 
-def _generate_story_stage(run_path: str, topic: str | None, language: str | None = None) -> str:
+def _generate_story_stage(
+    run_path: str,
+    topic: str | None,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> str:
     story_path = Path(run_path) / settings.OUTPUT_PATH / "story.txt"
     if story_path.exists():
         logger.info("Reusing existing story at %s", story_path)
         return story_path.read_text(encoding="utf-8")
 
     try:
-        story = write_story(topic=topic, language=language)
+        story = write_story(topic=topic, language=language, additional_prompt=additional_prompt)
     except TypeError:
-        story = write_story(topic=topic)
+        try:
+            story = write_story(topic=topic, language=language)
+        except TypeError:
+            story = write_story(topic=topic)
 
     logger.info("Story written (%d words)", len(story.text.split()))
     story_path.write_text(story.text, encoding="utf-8")
@@ -63,7 +71,10 @@ def _generate_story_stage(run_path: str, topic: str | None, language: str | None
 
 
 def _generate_audio_stage(
-    story: str, run_path: str, language: str | None = None
+    story: str,
+    run_path: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
 ) -> tuple[str, timedelta, list[Subtitle]]:
     lang = (language or settings.LANGUAGE or "ne").lower()
     if lang in ("ne", "hi"):
@@ -73,9 +84,12 @@ def _generate_audio_stage(
         logger.info("Reusing existing audio at %s", audio_output_filepath)
     else:
         try:
-            generate_audio(story, audio_output_filepath, language=lang)
+            generate_audio(story, audio_output_filepath, language=lang, additional_prompt=additional_prompt)
         except TypeError:
-            generate_audio(story, audio_output_filepath)
+            try:
+                generate_audio(story, audio_output_filepath, language=lang)
+            except TypeError:
+                generate_audio(story, audio_output_filepath)
 
     total_audio_duration = get_audio_duration(audio_output_filepath)
     subs_path = Path(run_path) / settings.OUTPUT_PATH / "subtitles.json"
@@ -180,7 +194,11 @@ def _load_or_create_json(path: Path, create):
 
 
 def _generate_visuals_stage(
-    story: str, scenes: list[str], run_path: str, visual_style: str | None = None
+    story: str,
+    scenes: list[str],
+    run_path: str,
+    visual_style: str | None = None,
+    additional_prompt: str | None = None,
 ) -> tuple[dict, list[dict], list[str], dict[int, dict]]:
     """Decide how every character looks, get one reference image per character,
     plan each scene's shot, and draw each scene's opening frame from those references.
@@ -192,7 +210,14 @@ def _generate_visuals_stage(
     """
     style_obj = get_style(visual_style or settings.VISUAL_STYLE)
     output_dir = Path(run_path) / settings.OUTPUT_PATH
-    sheet = _load_or_create_json(output_dir / "characters.json", lambda: build_character_sheet(story, visual_style=style_obj.name))
+
+    def _make_sheet():
+        try:
+            return build_character_sheet(story, visual_style=style_obj.name, additional_prompt=additional_prompt)
+        except TypeError:
+            return build_character_sheet(story, visual_style=style_obj.name)
+
+    sheet = _load_or_create_json(output_dir / "characters.json", _make_sheet)
     logger.info(
         "Character sheet (%s): %s",
         style_obj.name,
@@ -218,7 +243,13 @@ def _generate_visuals_stage(
     credits = [ref.credit for ref in references.values() if ref.credit]
     (output_dir / "references.json").write_text(json.dumps(credits, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    plan = _load_or_create_json(output_dir / "scene_plan.json", lambda: plan_scenes(scenes, sheet))
+    def _make_scene_plan():
+        try:
+            return plan_scenes(scenes, sheet, additional_prompt=additional_prompt)
+        except TypeError:
+            return plan_scenes(scenes, sheet)
+
+    plan = _load_or_create_json(output_dir / "scene_plan.json", _make_scene_plan)
     real = _find_real_media_stage(scenes, plan, run_path) if style_obj.allow_real_media else {}
     if real:
         credits += [item["credit"] for item in real.values()]
@@ -306,9 +337,15 @@ def _generate_clips_stage(
     return clip_paths
 
 
-def _cover_plan_stage(run_path: str, scenes: list[str]) -> dict:
+def _cover_plan_stage(run_path: str, scenes: list[str], additional_prompt: str | None = None) -> dict:
     """The cover's title, highlighted word and source scene (also shown over the video's first seconds)."""
-    return _load_or_create_json(Path(run_path) / settings.OUTPUT_PATH / "cover.json", lambda: plan_cover(scenes))
+    def _make_cover():
+        try:
+            return plan_cover(scenes, additional_prompt=additional_prompt)
+        except TypeError:
+            return plan_cover(scenes)
+
+    return _load_or_create_json(Path(run_path) / settings.OUTPUT_PATH / "cover.json", _make_cover)
 
 
 def _cover_stage(run_path: str, cover: dict, frame_paths: list[str]) -> str | None:
@@ -333,6 +370,9 @@ def _assemble_video_stage(
     cover: dict | None = None,
     topic: str | None = None,
     story: str | None = None,
+    additional_prompt: str | None = None,
+    visual_style: str | None = None,
+    music: str | None = None,
 ) -> str | None:
     final_video_output_filepath = os.path.join(run_path, settings.OUTPUT_PATH, "final_video.mp4")
     plan_path = Path(run_path) / settings.OUTPUT_PATH / "script_plan.json"
@@ -343,7 +383,19 @@ def _assemble_video_stage(
         except Exception as exc:  # noqa: BLE001
             logger.warning("Could not read script_plan.json for music selection: %s", exc)
 
-    bg_music = get_background_music(topic=topic, story=story, plan=plan)
+    bgm_output_path = os.path.join(run_path, settings.AUDIO_PATH, "bgm.mp3")
+    try:
+        bg_music = get_background_music(
+            topic=topic,
+            story=story,
+            plan=plan,
+            output_path=bgm_output_path,
+            additional_prompt=additional_prompt,
+            visual_style=visual_style,
+            music_override=music,
+        )
+    except TypeError:
+        bg_music = get_background_music(topic=topic, story=story, plan=plan)
     return merge_video_clips(
         final_video_output_filepath,
         voice_over=audio_filepath,
@@ -355,16 +407,24 @@ def _assemble_video_stage(
     )
 
 
-def _write_caption(run_path: str, story: str, language: str | None = None) -> str:
+def _write_caption(
+    run_path: str,
+    story: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> str:
     caption_path = Path(run_path) / settings.OUTPUT_PATH / "caption.txt"
     if caption_path.exists():
         logger.info("Reusing existing caption at %s", caption_path)
         return caption_path.read_text(encoding="utf-8")
     logger.info("Generating caption for final video")
     try:
-        caption = generate_caption(story, language=language)
+        caption = generate_caption(story, language=language, additional_prompt=additional_prompt)
     except TypeError:
-        caption = generate_caption(story)
+        try:
+            caption = generate_caption(story, language=language)
+        except TypeError:
+            caption = generate_caption(story)
     credits_path = Path(run_path) / settings.OUTPUT_PATH / "references.json"
     credits = json.loads(credits_path.read_text(encoding="utf-8")) if credits_path.exists() else []
     if credits:
@@ -384,8 +444,14 @@ def _upload_cover(run_path: str) -> str | None:
         return None
 
 
-def _publish_stage(run_path: str, story: str, run_id: str, language: str | None = None) -> None:
-    caption = _write_caption(run_path, story, language=language)
+def _publish_stage(
+    run_path: str,
+    story: str,
+    run_id: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> None:
+    caption = _write_caption(run_path, story, language=language, additional_prompt=additional_prompt)
 
     run_record = run_store.get_run(run_id)
     if run_record and run_record.media_uri:
@@ -411,6 +477,8 @@ def run_pipeline_v1(
     run_id: str | None = None,
     visual_style: str | None = None,
     language: str | None = None,
+    additional_prompt: str | None = None,
+    music: str | None = None,
 ) -> str | None:
     """Run the end-to-end story -> video -> publish pipeline.
 
@@ -440,22 +508,42 @@ def run_pipeline_v1(
     ensure_directories(current_run_id)
     run_path = _run_path(current_run_id)
 
+    prompt_file = Path(run_path) / settings.OUTPUT_PATH / "user_prompt.txt"
+    if additional_prompt and additional_prompt.strip():
+        additional_prompt = additional_prompt.strip()
+        prompt_file.write_text(additional_prompt, encoding="utf-8")
+    elif additional_prompt is None and prompt_file.exists():
+        saved = prompt_file.read_text(encoding="utf-8").strip()
+        additional_prompt = saved or None
+
     initial_fields = {"status": "running", "visual_style": style_obj.name}
     if topic is not None:
         initial_fields["topic"] = topic
     run_store.upsert_run(current_run_id, **initial_fields)
 
     try:
-        story = _generate_story_stage(run_path, topic, language=lang)
+        try:
+            story = _generate_story_stage(run_path, topic, language=lang, additional_prompt=additional_prompt)
+        except TypeError:
+            story = _generate_story_stage(run_path, topic, language=lang)
         run_store.upsert_run(current_run_id, status="story_ready")
 
         scenes = split_into_scenes(story)
         logger.info("Prepared %s scene(s) for image/video generation", len(scenes))
-        cover = _cover_plan_stage(run_path, scenes)
+        cover = _cover_plan_stage(run_path, scenes, additional_prompt=additional_prompt)
 
         with ThreadPoolExecutor(max_workers=2) as executor:
-            audio_future = executor.submit(_generate_audio_stage, story, run_path, language=lang)
-            visuals_future = executor.submit(_generate_visuals_stage, story, scenes, run_path, visual_style=style_obj.name)
+            audio_future = executor.submit(
+                _generate_audio_stage, story, run_path, language=lang, additional_prompt=additional_prompt
+            )
+            visuals_future = executor.submit(
+                _generate_visuals_stage,
+                story,
+                scenes,
+                run_path,
+                visual_style=style_obj.name,
+                additional_prompt=additional_prompt,
+            )
             audio_filepath, total_audio_duration, subtitles = audio_future.result()
             sheet, plan, frame_paths, real = visuals_future.result()
         run_store.upsert_run(current_run_id, status="audio_ready")
@@ -482,6 +570,9 @@ def run_pipeline_v1(
             cover,
             topic=topic,
             story=story,
+            additional_prompt=additional_prompt,
+            visual_style=style_obj.name,
+            music=music,
         )
 
         if not final_video_path:
@@ -504,7 +595,7 @@ def run_pipeline_v1(
             return final_video_path
 
         if not settings.AUTO_PUBLISH:
-            _write_caption(run_path, story, language=lang)
+            _write_caption(run_path, story, language=lang, additional_prompt=additional_prompt)
             logger.info(
                 "Ready for review in %s/ (final_video.mp4, cover.jpg, caption.txt). Post it with: "
                 "python -m aitihasik_katha instagram upload --run-id %s",
@@ -512,11 +603,8 @@ def run_pipeline_v1(
             )
             return final_video_path
 
-        _publish_stage(run_path, story, current_run_id, language=lang)
+        _publish_stage(run_path, story, current_run_id, language=lang, additional_prompt=additional_prompt)
         return final_video_path
-    except Exception as exc:
-        run_store.upsert_run(current_run_id, status="failed", error=str(exc))
-        raise
     except Exception as exc:
         run_store.upsert_run(current_run_id, status="failed", error=str(exc))
         raise

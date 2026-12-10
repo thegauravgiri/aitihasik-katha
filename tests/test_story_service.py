@@ -354,3 +354,27 @@ def test_write_story_supports_english_and_hindi(wired):
     story_service.write_story(topic=TOPIC, language="hi")
     assert "TARGET LANGUAGE: hi" in wired["prompts"][0]
     assert "conversational Hindi" in wired["prompts"][0]
+
+
+def test_additional_prompt_steers_story_planner_writer_and_reviewer(wired, monkeypatch):
+    plan_calls = []
+    review_calls = []
+
+    def _plan(topic, brief, additional_prompt=None):
+        plan_calls.append(additional_prompt)
+        return wired["plan"]
+
+    def _review(topic, text, brief, language="ne", additional_prompt=None):
+        review_calls.append(additional_prompt)
+        return Review()
+
+    monkeypatch.setattr(story_service, "plan_script", _plan)
+    monkeypatch.setattr(story_service, "review_story", _review)
+
+    directive = "make a brain rot content that will go viral"
+    story_service.write_story(topic=TOPIC, additional_prompt=directive)
+
+    assert directive in wired["prompts"][0]
+    assert "HIGHEST PRIORITY" in wired["prompts"][0]
+    assert plan_calls == [directive]
+    assert review_calls == [directive]

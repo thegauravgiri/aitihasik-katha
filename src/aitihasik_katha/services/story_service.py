@@ -56,6 +56,10 @@ YouTube Shorts) planned to run about {seconds} seconds. It is read aloud by a vo
 TARGET LANGUAGE: {language}
 AUDIENCE CONTEXT: {audience_context}
 
+ADDITIONAL USER DIRECTION & RULES (HIGHEST PRIORITY — OVERRIDES DEFAULT STYLE/TONE WHERE APPLICABLE):
+{user_direction}
+If specific direction, tone, rules, or style (e.g. brainrot, meme pacing, humor, specific structure) are provided above, obey them fully while keeping historical facts grounded in the research brief.
+
 CRITICAL MANDATE 1 - INSIDER SHARED REALITY (NEVER A TOURIST PERSPECTIVE):
 - The audience is composed of local Nepalis in Nepal and the Nepali diaspora. They are ALREADY IN NEPAL!
 - NEVER address the audience like a foreign traveler, tourist, or outsider visiting Nepal.
@@ -147,6 +151,7 @@ Fix these problems:
 {feedback}
 
 IMPORTANT RULES FOR THIS REWRITE:
+- If additional user direction was provided ({user_direction}), preserve and intensify adherence to it cleanly without dropping verified facts.
 - If a sentence was flagged as an audience perspective fault (e.g. treating local Nepali viewers like foreign tourists visiting Nepal), FIX IT IMMEDIATELY to speak from an insider shared reality.
 - If a sentence was flagged as an unsupported claim or unconfirmed fact, REMOVE that sentence entirely from the story or replace it only with facts confirmed in the research brief. Do NOT repeat or rephrase the unconfirmed claim.
 - If flagged as too educational or bookish, rewrite it with high human tension, relatable drama, and conversational tone.
@@ -210,13 +215,18 @@ def _invoke(prompt: str) -> str:
     return text
 
 
-def write_story(topic: str | None = None, language: str | None = None) -> Story:
+def write_story(
+    topic: str | None = None,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> Story:
     """Narration for one video.
 
     With a topic, web research investigates that topic. Without one, web research
     identifies an authentic, fascinating untold subject from Nepali history and researches it.
     """
     lang = (language or settings.LANGUAGE or "ne").lower()
+    user_dir = (additional_prompt or "").strip() or "(none)"
     brief, sources = "", []
     if settings.USE_WEB_RESEARCH:
         try:
@@ -227,7 +237,10 @@ def write_story(topic: str | None = None, language: str | None = None) -> Story:
                 raise RuntimeError(f"Web research failed for the topic, not writing the story: {exc}") from exc
             logger.warning("Web research failed: %s", exc)
 
-    plan = plan_script(topic, brief)
+    try:
+        plan = plan_script(topic, brief, additional_prompt=additional_prompt)
+    except TypeError:
+        plan = plan_script(topic, brief)
     logger.info("Planned a %ss video (about %d words): %s", plan.seconds, plan.target_words, plan.reason)
     prompt = STORY_PROMPT.format(
         seconds=plan.seconds,
@@ -235,6 +248,7 @@ def write_story(topic: str | None = None, language: str | None = None) -> Story:
         max_words=plan.max_words,
         language=lang,
         audience_context=_audience_context(lang),
+        user_direction=user_dir,
         language_tone_instructions=_language_tone_instructions(lang),
         topic=topic or "(none: choose an untold story from the research brief)",
         angle=plan.angle or "(choose one clear question and answer it)",
@@ -244,7 +258,7 @@ def write_story(topic: str | None = None, language: str | None = None) -> Story:
     raw_draft = _invoke(prompt)
     text = nepali_punctuation(raw_draft) if lang in ("ne", "hi") else raw_draft.strip()
     for revision in range(MAX_REVISIONS + 1):
-        found = _find_problems(topic, text, brief, plan, language=lang)
+        found = _find_problems(topic, text, brief, plan, language=lang, additional_prompt=additional_prompt)
         if not found.problems:
             break
         logger.warning("Draft %d needs changes: %s", revision + 1, "; ".join(found.problems))
@@ -259,7 +273,7 @@ def write_story(topic: str | None = None, language: str | None = None) -> Story:
             logger.warning("Using the last draft despite the notes above")
             break
         feedback = "\n".join(f"- {problem}" for problem in found.problems)
-        raw_revision = _invoke(prompt + REVISION_NOTE.format(draft=text, feedback=feedback))
+        raw_revision = _invoke(prompt + REVISION_NOTE.format(draft=text, feedback=feedback, user_direction=user_dir))
         text = nepali_punctuation(raw_revision) if lang in ("ne", "hi") else raw_revision.strip()
     if lang in ("ne", "hi"):
         text = expand_nepali_abbreviations(text)
@@ -274,7 +288,12 @@ class _Problems:
 
 
 def _find_problems(
-    topic: str | None, text: str, brief: str, plan: ScriptPlan, language: str = "ne"
+    topic: str | None,
+    text: str,
+    brief: str,
+    plan: ScriptPlan,
+    language: str = "ne",
+    additional_prompt: str | None = None,
 ) -> _Problems:
     """What is wrong with a draft. Off-topic drafts and claims the research does not support are
     kept apart because they are the ones that must never be published."""
@@ -309,9 +328,12 @@ def _find_problems(
     if settings.USE_STORY_REVIEW:
         try:
             try:
-                review = review_story(topic, text, brief, language=lang)
+                review = review_story(topic, text, brief, language=lang, additional_prompt=additional_prompt)
             except TypeError:
-                review = review_story(topic, text, brief)
+                try:
+                    review = review_story(topic, text, brief, language=lang)
+                except TypeError:
+                    review = review_story(topic, text, brief)
         except Exception as exc:  # noqa: BLE001 - a broken reviewer must not block the video
             logger.warning("Story review failed, skipping it: %s", exc)
             return found

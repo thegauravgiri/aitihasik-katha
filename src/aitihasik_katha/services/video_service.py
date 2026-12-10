@@ -6,6 +6,7 @@ from typing import Iterable
 
 import numpy as np
 from moviepy import (
+    AudioArrayClip,
     AudioFileClip,
     ColorClip,
     CompositeAudioClip,
@@ -18,6 +19,7 @@ from moviepy import (
     vfx,
 )
 from moviepy.video.tools.subtitles import file_to_subtitles
+from scipy import ndimage, signal
 
 from ..core.logging import get_logger
 from ..core.settings import settings
@@ -351,6 +353,125 @@ def apply_cinematic_transitions(
     return clips
 
 
+def _crossfade_loop(arr: np.ndarray, total_samples: int, fade_samples: int) -> np.ndarray:
+    """Repeat `arr` cleanly with smooth boundary crossfades to reach `total_samples`."""
+    if total_samples <= 0:
+        return np.zeros((0, 2), dtype=np.float64)
+    if len(arr) >= total_samples:
+        return arr[:total_samples].copy()
+
+    n = len(arr)
+    fade = min(fade_samples, n // 4)
+    if fade < 8:
+        reps = int(math.ceil(total_samples / n))
+        return np.tile(arr, (reps, 1))[:total_samples]
+
+    step = n - fade
+    reps = int(math.ceil((total_samples - fade) / step))
+    out = np.zeros((reps * step + fade, arr.shape[1]), dtype=np.float64)
+    fade_out = np.linspace(1.0, 0.0, fade)[:, None]
+    fade_in = 1.0 - fade_out
+
+    for idx in range(reps):
+        start = idx * step
+        chunk = arr.copy()
+        if idx > 0:
+            chunk[:fade] *= fade_in
+        if idx < reps - 1:
+            chunk[-fade:] *= fade_out
+        out[start:start + n] += chunk
+    return out[:total_samples]
+
+
+def _apply_voice_pocket_eq(arr: np.ndarray, fps: int) -> np.ndarray:
+    """Trim sub-45 Hz rumble and gently carve a ~2.4 kHz presence pocket so voice stays crisp."""
+    if len(arr) < 64:
+        return arr
+    nyquist = fps / 2.0
+    hp_sos = signal.butter(2, min(45.0 / nyquist, 0.9), btype="highpass", output="sos")
+    filtered = signal.sosfilt(hp_sos, arr, axis=0)
+
+    # RBJ peaking EQ biquad: -5.0 dB at 2400 Hz, Q = 1.0
+    f0, db_gain, q = 2400.0, -5.0, 1.0
+    if f0 < nyquist * 0.95:
+        a_amp = 10 ** (db_gain / 40.0)
+        w0 = 2.0 * math.pi * f0 / fps
+        alpha = math.sin(w0) / (2.0 * q)
+        b0 = 1.0 + alpha * a_amp
+        b1 = -2.0 * math.cos(w0)
+        b2 = 1.0 - alpha * a_amp
+        a0 = 1.0 + alpha / a_amp
+        a1 = -2.0 * math.cos(w0)
+        a2 = 1.0 - alpha / a_amp
+        sos_peak = np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]], dtype=np.float64)
+        filtered = signal.sosfilt(sos_peak, filtered, axis=0)
+    return filtered
+
+
+def _compute_ducking_envelope(voice_arr: np.ndarray, fps: int) -> tuple[np.ndarray, float]:
+    """Return a smoothed per-sample ducking gain curve and active voice RMS level."""
+    mono = np.mean(voice_arr, axis=1) if voice_arr.ndim == 2 else voice_arr
+    active = np.abs(mono) > 0.01
+    voice_rms = float(np.sqrt(np.mean(mono[active] ** 2))) if np.any(active) else float(np.sqrt(np.mean(mono ** 2)))
+    if voice_rms <= 1e-6:
+        return np.ones(len(mono), dtype=np.float64), 0.0
+
+    rms_win = max(1, int(0.15 * fps))
+    short_rms = np.sqrt(np.maximum(0.0, ndimage.uniform_filter1d(mono ** 2, size=rms_win, mode="nearest")))
+    speaking = (short_rms > voice_rms * 0.25).astype(np.float64)
+    raw_gain = 1.30 - 0.55 * speaking  # 0.75 under active speech, 1.30 during pauses
+    smooth_win = max(1, int(0.18 * fps))
+    return ndimage.uniform_filter1d(raw_gain, size=smooth_win, mode="nearest"), voice_rms
+
+
+def _mix_background_music(
+    bgm_path: str, duration: float, voice_clip=None, fps: int = 44100
+) -> AudioArrayClip:
+    """Prepare BGM with seamless looping, voice-pocket EQ, RMS normalization, and sidechain ducking."""
+    src = AudioFileClip(bgm_path)
+    try:
+        raw_bgm = src.to_soundarray(fps=fps).astype(np.float64)
+    finally:
+        src.close()
+
+    if raw_bgm.ndim == 1:
+        raw_bgm = np.stack([raw_bgm, raw_bgm], axis=1)
+    elif raw_bgm.shape[1] == 1:
+        raw_bgm = np.repeat(raw_bgm, 2, axis=1)
+    elif raw_bgm.shape[1] > 2:
+        raw_bgm = raw_bgm[:, :2]
+
+    total_samples = max(1, int(round(duration * fps)))
+    bgm = _crossfade_loop(raw_bgm, total_samples, int(0.5 * fps))
+    bgm = _apply_voice_pocket_eq(bgm, fps)
+    bgm_rms = float(np.sqrt(np.mean(bgm ** 2)))
+
+    if voice_clip is not None:
+        raw_voice = voice_clip.to_soundarray(fps=fps).astype(np.float64)
+        if len(raw_voice) < total_samples:
+            pad_shape = (total_samples - len(raw_voice),) + raw_voice.shape[1:]
+            raw_voice = np.concatenate([raw_voice, np.zeros(pad_shape, dtype=np.float64)], axis=0)
+        else:
+            raw_voice = raw_voice[:total_samples]
+        duck_env, voice_rms = _compute_ducking_envelope(raw_voice, fps)
+        if voice_rms > 1e-6 and bgm_rms > 1e-6:
+            base_gain = min(3.0, max(0.01, (voice_rms * settings.BACKGROUND_MUSIC_TARGET_RATIO) / bgm_rms))
+            bgm *= (base_gain * duck_env)[:, None]
+        else:
+            bgm *= settings.BACKGROUND_MUSIC_VOLUME
+    else:
+        bgm *= settings.BACKGROUND_MUSIC_VOLUME
+
+    fade_in_samples = min(total_samples // 3, int(min(1.0, duration * 0.2) * fps))
+    if fade_in_samples > 1:
+        bgm[:fade_in_samples] *= np.linspace(0.0, 1.0, fade_in_samples)[:, None]
+    fade_out_samples = min(total_samples // 2, int(min(2.0, duration * 0.25) * fps))
+    if fade_out_samples > 1:
+        bgm[-fade_out_samples:] *= np.linspace(1.0, 0.0, fade_out_samples)[:, None]
+
+    return AudioArrayClip(np.ascontiguousarray(np.clip(bgm, -1.0, 1.0), dtype=np.float64), fps=fps)
+
+
 def merge_video_clips(
     output_path: str | None = None,
     voice_over: str | None = None,
@@ -419,9 +540,8 @@ def merge_video_clips(
         final_clip = CompositeVideoClip([final_clip, *overlays])
 
     if background_music:
-        bgm_clip = AudioFileClip(background_music).with_effects(
-            [afx.AudioLoop(duration=final_clip.duration), afx.MultiplyVolume(settings.BACKGROUND_MUSIC_VOLUME),
-             afx.AudioFadeOut(1.0)]
+        bgm_clip = _mix_background_music(
+            background_music, final_clip.duration, voice_clip=voice_clip or final_clip.audio
         )
         tracks = [final_clip.audio, bgm_clip] if final_clip.audio else [bgm_clip]
         final_clip = final_clip.with_audio(CompositeAudioClip(tracks))
