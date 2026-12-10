@@ -164,3 +164,42 @@ def test_build_dialogue_subtitles_aligns_via_acoustic_energy_cdf(tmp_path):
     # Chunk 1 sits in the first burst (~0.0..0.55s); Chunk 2 jumps past the 1.5s pause (~1.95..2.5s)!
     assert subs[0][0][1] < 0.85
     assert subs[1][0][0] > 1.75
+
+
+def test_synthesize_turn_audio_maps_additional_prompt_safely(monkeypatch, tmp_path):
+    captured_prompts = []
+
+    def _fake_synthesize(synthesis_input, voice, audio_config):
+        captured_prompts.append(synthesis_input.prompt)
+
+        class _Resp:
+            audio_content = b"fake-audio-bytes"
+
+        return _Resp()
+
+    monkeypatch.setattr(audio_service, "_synthesize_speech", _fake_synthesize)
+
+    brainrot_directive = "make a brain rot content with skibidi no cap sigma aura slang"
+    audio_service.synthesize_turn_audio(
+        text="ब्रो क्या भयो!",
+        output_path=str(tmp_path / "turn.mp3"),
+        voice_name="Puck",
+        language="ne",
+        delivery_prompt="excited",
+        additional_prompt=brainrot_directive,
+    )
+    audio_service.generate_audio(
+        text="नेपालको इतिहास",
+        output_path=str(tmp_path / "narration.mp3"),
+        language="ne",
+        additional_prompt=brainrot_directive,
+    )
+
+    assert len(captured_prompts) == 2
+    turn_prompt, narr_prompt = captured_prompts
+    for prompt in (turn_prompt, narr_prompt):
+        assert "skibidi" not in prompt.lower()
+        assert "brain rot" not in prompt.lower()
+        assert "overall vibe" not in prompt.lower()
+        assert "Fast, punchy, high-energy vocal pace." in prompt
+    assert len(turn_prompt) < 200

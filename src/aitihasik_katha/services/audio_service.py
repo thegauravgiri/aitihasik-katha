@@ -34,6 +34,22 @@ VOICE_PROMPTS = [
 logger = get_logger(__name__)
 
 
+def _safe_vocal_vibe_hint(additional_prompt: str | None) -> str:
+    """Map freeform creative directives into a short vocal-only pace hint for TTS."""
+    raw = (additional_prompt or "").lower()
+    if not raw.strip():
+        return ""
+    if any(k in raw for k in ("brainrot", "brain rot", "brain rod", "chaotic", "unhinged", "hype", "fast", "viral", "energetic", "meme")):
+        return "Fast, punchy, high-energy vocal pace."
+    if any(k in raw for k in ("calm", "soft", "whisper", "sad", "emotional", "slow", "somber")):
+        return "Measured, expressive, emotional vocal pace."
+    if any(k in raw for k in ("scary", "horror", "dark", "suspense", "mystery", "thriller")):
+        return "Tense, dramatic, suspenseful vocal delivery."
+    if any(k in raw for k in ("funny", "comedy", "roast", "sarcastic")):
+        return "Playful, snappy, expressive vocal delivery."
+    return ""
+
+
 @lru_cache(maxsize=1)
 def _get_client() -> texttospeech.TextToSpeechClient:
     return texttospeech.TextToSpeechClient()
@@ -68,11 +84,9 @@ def generate_audio(
     """Generate an MP3 audio file from plain text narration in the selected language."""
     settings.require("AUDIO_MODEL")
     voice_prompt = random.choice(VOICE_PROMPTS)
-    if additional_prompt and additional_prompt.strip():
-        voice_prompt = (
-            f"{voice_prompt} Adapt vocal delivery and energy to match this creative direction: "
-            f"{additional_prompt.strip()[:250]}"
-        )
+    vibe_hint = _safe_vocal_vibe_hint(additional_prompt)
+    if vibe_hint:
+        voice_prompt = f"{voice_prompt} {vibe_hint}"
     logger.info("Using voice prompt: %s", voice_prompt)
 
     lang = (language or settings.LANGUAGE or "ne").lower()
@@ -374,10 +388,11 @@ def synthesize_turn_audio(
     tts_text = expand_nepali_abbreviations(text) if lang in ("ne", "hi") else text
 
     prompt_parts = [
-        (delivery_prompt or "Natural, engaging conversational delivery with clear emphasis.").strip()
+        (delivery_prompt or "Fast, natural conversational delivery.").strip()[:120]
     ]
-    if additional_prompt and additional_prompt.strip():
-        prompt_parts.append(f"Overall vibe: {additional_prompt.strip()[:180]}")
+    vibe_hint = _safe_vocal_vibe_hint(additional_prompt)
+    if vibe_hint:
+        prompt_parts.append(vibe_hint)
     voice_prompt = " ".join(prompt_parts)
 
     synthesis_input = texttospeech.SynthesisInput(text=tts_text, prompt=voice_prompt)
@@ -421,42 +436,75 @@ def generate_dialogue_audio(
     fps = 44100
     max_workers = max(1, min(len(turns), settings.MAX_PARALLEL_SCENES))
 
-    def _prepare_turn(idx_and_turn: tuple[int, object]) -> tuple[dict, np.ndarray, float]:
-        idx, turn = idx_and_turn
+    turn_specs: list[dict] = []
+    for idx, turn in enumerate(turns):
         tid = turn.speaker_id if hasattr(turn, "speaker_id") else turn["speaker_id"]
         text = turn.text if hasattr(turn, "text") else turn["text"]
         delivery = turn.delivery if hasattr(turn, "delivery") else turn.get("delivery", "")
         interrupt = bool(turn.interrupt if hasattr(turn, "interrupt") else turn.get("interrupt", False))
-        voice_name = voice_map.get(tid, "Puck")
-
-        word_count = max(1, len(str(text).split()))
-        expected_max = max(4.2, word_count * 0.65 + 1.2)
         turn_path = str(audio_dir_path / f"turn_{idx:02d}.mp3")
+        turn_specs.append({
+            "index": idx,
+            "speaker_id": tid,
+            "text": text,
+            "delivery": delivery,
+            "interrupt": interrupt,
+            "voice_name": voice_map.get(tid, "Puck"),
+            "word_count": max(1, len(str(text).split())),
+            "turn_path": turn_path,
+            "already_existed": os.path.exists(turn_path),
+        })
+
+    # Phase 1: Parallel gRPC TTS only (never fork ffmpeg subprocesses concurrently with gRPC threads on macOS).
+    missing_specs = [spec for spec in turn_specs if not spec["already_existed"]]
+    if missing_specs:
+        def _initial_tts(spec: dict) -> None:
+            synthesize_turn_audio(
+                text=spec["text"],
+                output_path=spec["turn_path"],
+                voice_name=spec["voice_name"],
+                language=lang,
+                delivery_prompt=spec["delivery"],
+                additional_prompt=additional_prompt,
+            )
+
+        with ThreadPoolExecutor(max_workers=max(1, min(len(missing_specs), settings.MAX_PARALLEL_SCENES))) as executor:
+            list(executor.map(_initial_tts, missing_specs))
+
+    # Phase 2: Sequential decode, clean, duration-guardrail retries, and save.
+    segments: list[tuple[dict, np.ndarray, float]] = []
+    for spec in turn_specs:
+        idx = spec["index"]
+        tid = spec["speaker_id"]
+        text = spec["text"]
+        voice_name = spec["voice_name"]
+        word_count = spec["word_count"]
+        expected_max = max(4.2, word_count * 0.65 + 1.2)
+        turn_path = spec["turn_path"]
 
         best_arr = None
         best_dur = 999.0
-        max_attempts = 1 if os.path.exists(turn_path) else 3
+        max_attempts = 1 if spec["already_existed"] else 3
 
         for attempt in range(max_attempts):
-            if attempt > 0 or not os.path.exists(turn_path):
+            if attempt > 0:
                 synth_text = text
-                prompt_cue = delivery
-                if attempt > 0:
-                    # Exclamation marks mid-line occasionally cause Gemini TTS to repeat a phrase twice.
-                    if "!" in synth_text:
-                        parts = [p.strip() for p in re.split(r"!+", synth_text) if p.strip()]
-                        synth_text = ", ".join(parts) + ("।" if lang in ("ne", "hi") else ".")
-                    prompt_cue = (
-                        f"Read cleanly in ONE single brisk continuous take with zero repetition and zero extra pauses. "
-                        f"{delivery}"
-                    )
+                # Exclamation/mid-line question marks occasionally cause Gemini TTS to stretch or repeat lines.
+                if "!" in synth_text:
+                    parts = [p.strip() for p in re.split(r"!+", synth_text) if p.strip()]
+                    synth_text = ", ".join(parts) + ("।" if lang in ("ne", "hi") else ".")
+                if attempt >= 2 and "?" in synth_text:
+                    q_parts = [p.strip() for p in re.split(r"\?+", synth_text) if p.strip()]
+                    if len(q_parts) > 1:
+                        ending = "?" if synth_text.rstrip().endswith("?") else ("।" if lang in ("ne", "hi") else ".")
+                        synth_text = ", ".join(q_parts) + ending
                 synthesize_turn_audio(
                     text=synth_text,
                     output_path=turn_path,
                     voice_name=voice_name,
                     language=lang,
-                    delivery_prompt=prompt_cue,
-                    additional_prompt=additional_prompt,
+                    delivery_prompt="Fast, crisp, energetic delivery in one single continuous take. Never pause or repeat.",
+                    additional_prompt=None,
                 )
 
             raw_arr = decode_audio_pcm(turn_path, fps=fps, channels=2)
@@ -490,7 +538,7 @@ def generate_dialogue_audio(
             cleaned_clip.close()
 
         meta = speaker_meta.get(tid, {"name": tid, "color": "#FFFFFF"})
-        return (
+        segments.append((
             {
                 "index": idx,
                 "speaker_id": tid,
@@ -498,15 +546,12 @@ def generate_dialogue_audio(
                 "caption_color": meta["color"],
                 "text": text,
                 "voice": voice_name,
-                "interrupt": interrupt,
+                "interrupt": spec["interrupt"],
                 "audio_path": turn_path,
             },
             best_arr,
             best_dur,
-        )
-
-    with ThreadPoolExecutor(max_workers=max_workers) as executor:
-        segments = list(executor.map(_prepare_turn, enumerate(turns)))
+        ))
 
     if not segments:
         raise ValueError("Dialogue has no spoken turns to synthesize")
