@@ -613,6 +613,46 @@ def test_pipeline_3d_dialogue_mode_skips_ai_image_and_video(wired_pipeline, monk
         assert (out_dir / fname).exists(), fname
 
 
+def test_pipeline_3d_narrative_mode_uses_storyboard_and_skips_ai_clips(wired_pipeline, monkeypatch):
+    tmp_path, calls = wired_pipeline
+    monkeypatch.setattr(settings, "CLIP_MODE", "3d")
+    monkeypatch.setattr(settings, "STORY_FORMAT", "narrative")
+    monkeypatch.setattr(settings, "AUTO_PUBLISH", False)
+
+    def _fake_build_sb(run_path, topic, story, turn_timings, visual_style="realistic", additional_prompt=None):
+        calls.append(("build_storyboard", len(turn_timings)))
+        scenes_dir = tmp_path / "mode-3d-narrative" / "scenes_3d"
+        scenes_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "fps": 30,
+            "duration": 3.0,
+            "palette": {},
+            "scenes": [{"index": 0, "start": 0.0, "end": 3.0, "module_url": "/run_scenes/scene_00.js"}],
+        }, scenes_dir
+
+    def _fake_render_sb(cfg, scenes_dir, output_mp4, cover_frame_path=None):
+        calls.append(("render_storyboard", output_mp4))
+        with open(output_mp4, "w", encoding="utf-8") as f:
+            f.write("fake-sb-mp4")
+        if cover_frame_path:
+            with open(cover_frame_path, "w", encoding="utf-8") as f:
+                f.write("fake-sb-cover")
+        return output_mp4
+
+    monkeypatch.setattr(pipeline, "build_and_verify_3d_storyboard", _fake_build_sb)
+    monkeypatch.setattr(pipeline, "render_3d_storyboard_video", _fake_render_sb)
+    monkeypatch.setattr(pipeline, "render_3d_video", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should use storyboard")))
+
+    res = pipeline.run_pipeline_v1(topic="First Car", run_id="mode-3d-narrative", story_format="narrative")
+    assert res is not None
+    kinds = [c[0] for c in calls]
+    assert "build_storyboard" in kinds
+    assert "render_storyboard" in kinds
+    assert "frame" not in kinds
+    assert "clip" not in kinds
+    assert (tmp_path / "mode-3d-narrative" / settings.OUTPUT_PATH / "turn_timings.json").exists()
+
+
 def test_cli_captions_toggle_and_pipeline_respects_show_captions_false(wired_pipeline, monkeypatch):
     from aitihasik_katha.cli import build_parser
 

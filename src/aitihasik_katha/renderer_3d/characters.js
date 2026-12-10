@@ -691,5 +691,5 @@ export function createCharacterRig(cfg) {
     );
   }
 
-  return { root, headPivot, update };
+  return { root, bodyPivot, headPivot, leftArm, rightArm, update };
 }

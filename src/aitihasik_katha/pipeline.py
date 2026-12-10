@@ -30,7 +30,8 @@ from .services.lipsync_service import extract_lipsync_tracks, extract_single_spe
 from .services.music_service import get_background_music
 from .services.qa_3d_service import verify_3d_video_output
 from .services.reference_service import resolve_reference
-from .services.render_3d_service import render_3d_video
+from .services.render_3d_service import render_3d_storyboard_video, render_3d_video
+from .services.storyboard_3d_service import build_and_verify_3d_storyboard
 from .services.video_generation_service import VideoBlockedError, clip_duration, generate_scene_clip
 from .services.scene_timing import Subtitle, compute_scene_durations, split_into_scenes
 from .services.story_service import write_story
@@ -695,6 +696,44 @@ def _generate_3d_stage(
     return scene_3d_mp4, cover_3d_png
 
 
+def _generate_3d_storyboard_stage(
+    run_path: str,
+    topic: str | None,
+    story: str,
+    turn_timings: list[dict],
+    total_audio_seconds: float,
+    visual_style: str = "realistic",
+    additional_prompt: str | None = None,
+) -> tuple[str, str]:
+    """Plan, generate per-scene 3D diorama code, probe in Chrome, Vision QA, and render storyboard MP4."""
+    scene_3d_mp4 = os.path.join(run_path, settings.VIDEO_PATH, "scene_3d.mp4")
+    cover_3d_png = os.path.join(run_path, settings.IMAGE_PATH, "cover_3d.png")
+    if os.path.exists(scene_3d_mp4) and os.path.exists(cover_3d_png):
+        logger.info("Reusing existing 3D storyboard render %s", scene_3d_mp4)
+        return scene_3d_mp4, cover_3d_png
+
+    storyboard_cfg, scenes_dir = build_and_verify_3d_storyboard(
+        run_path=run_path,
+        topic=topic,
+        story=story,
+        turn_timings=turn_timings,
+        visual_style=visual_style,
+        additional_prompt=additional_prompt,
+    )
+    if total_audio_seconds and float(storyboard_cfg.get("duration") or 0) < float(total_audio_seconds):
+        storyboard_cfg["duration"] = round(float(total_audio_seconds), 3)
+        if storyboard_cfg.get("scenes"):
+            storyboard_cfg["scenes"][-1]["end"] = round(float(total_audio_seconds), 3)
+
+    render_3d_storyboard_video(
+        storyboard_cfg,
+        scenes_dir,
+        scene_3d_mp4,
+        cover_frame_path=cover_3d_png,
+    )
+    return scene_3d_mp4, cover_3d_png
+
+
 def run_pipeline_v1(
     topic: str | None = None,
     run_id: str | None = None,
@@ -794,15 +833,26 @@ def run_pipeline_v1(
                 timings_path.write_text(json.dumps(turn_timings, ensure_ascii=False, indent=2), encoding="utf-8")
             run_store.upsert_run(current_run_id, status="audio_ready")
 
-            scene_3d_mp4, cover_3d_png = _generate_3d_stage(
-                run_path,
-                dialogue_script if dialogue_script is not None else story,
-                turn_timings,
-                audio_filepath,
-                total_audio_duration.total_seconds(),
-                visual_style=style_obj.name,
-                additional_prompt=additional_prompt,
-            )
+            if dialogue_script is not None:
+                scene_3d_mp4, cover_3d_png = _generate_3d_stage(
+                    run_path,
+                    dialogue_script,
+                    turn_timings,
+                    audio_filepath,
+                    total_audio_duration.total_seconds(),
+                    visual_style=style_obj.name,
+                    additional_prompt=additional_prompt,
+                )
+            else:
+                scene_3d_mp4, cover_3d_png = _generate_3d_storyboard_stage(
+                    run_path,
+                    topic,
+                    story,
+                    turn_timings,
+                    total_audio_duration.total_seconds(),
+                    visual_style=style_obj.name,
+                    additional_prompt=additional_prompt,
+                )
             _cover_stage(run_path, cover, [cover_3d_png] * len(scenes))
             run_store.upsert_run(current_run_id, status="media_ready")
 
