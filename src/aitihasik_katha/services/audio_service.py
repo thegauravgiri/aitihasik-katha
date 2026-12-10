@@ -1,7 +1,10 @@
+import math
 import os
 import random
+import re
 import shutil
 import subprocess
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -12,7 +15,7 @@ from google.cloud import texttospeech
 from moviepy import AudioArrayClip, AudioFileClip
 from ..core.logging import get_logger
 from ..core.settings import settings
-from ..utils.nepali import expand_nepali_abbreviations
+from ..utils.nepali import expand_nepali_abbreviations, nepali_punctuation
 from ..utils.retry import retry
 
 
@@ -210,6 +213,153 @@ def _trim_silence(arr: np.ndarray, fps: int, threshold: float = 0.008) -> np.nda
     return trimmed
 
 
+def _compress_internal_silences(
+    arr: np.ndarray, fps: int, max_pause_sec: float = 0.32, target_pause_sec: float = 0.24, threshold: float = 0.012
+) -> np.ndarray:
+    """Shorten overly long mid-turn TTS pauses so dialogue stays brisk without choppy cuts."""
+    if len(arr) < int(fps * 0.5):
+        return arr
+
+    # Envelope over 40ms frames for clean pause detection without clipping consonants.
+    win = max(1, int(0.04 * fps))
+    mono = np.max(np.abs(arr), axis=1)
+    n_frames = len(mono) // win
+    if n_frames < 3:
+        return arr
+
+    frame_peaks = mono[: n_frames * win].reshape(n_frames, win).max(axis=1)
+    is_silent = frame_peaks < threshold
+    max_pause_frames = max(1, int(round(max_pause_sec / 0.04)))
+    keep_half = max(1, int(round((target_pause_sec * 0.5) / 0.04)))
+
+    pieces: list[np.ndarray] = []
+    idx = 0
+    while idx < n_frames:
+        if not is_silent[idx]:
+            end = idx + 1
+            while end < n_frames and not is_silent[end]:
+                end += 1
+            pieces.append(arr[idx * win : end * win])
+            idx = end
+        else:
+            end = idx + 1
+            while end < n_frames and is_silent[end]:
+                end += 1
+            run_len = end - idx
+            if run_len > max_pause_frames and idx > 0 and end < n_frames:
+                head_slice = arr[idx * win : (idx + keep_half) * win]
+                tail_slice = arr[(end - keep_half) * win : end * win]
+                pieces.append(np.concatenate([head_slice, tail_slice], axis=0))
+            else:
+                pieces.append(arr[idx * win : end * win])
+            idx = end
+
+    rem = len(arr) - n_frames * win
+    if rem > 0:
+        pieces.append(arr[n_frames * win :])
+    return np.concatenate(pieces, axis=0) if pieces else arr
+
+
+def _normalize_turn_loudness(arr: np.ndarray, target_rms: float = 0.16) -> np.ndarray:
+    """Match spoken volume evenly across speakers while guarding peaks."""
+    mono = np.mean(arr, axis=1) if arr.ndim == 2 else arr
+    active = np.abs(mono) > 0.015
+    rms = float(np.sqrt(np.mean(mono[active] ** 2))) if np.any(active) else float(np.sqrt(np.mean(mono ** 2)))
+    if rms <= 1e-5:
+        return arr
+    gain = min(2.8, max(0.4, target_rms / rms))
+    scaled = arr * gain
+    peak = float(np.max(np.abs(scaled)))
+    if peak > 0.92:
+        scaled *= 0.92 / peak
+    return scaled
+
+
+def _chunk_turn_words(text: str, words_per_chunk: int = 3) -> list[str]:
+    words = text.strip().split()
+    if not words:
+        return []
+    if len(words) <= words_per_chunk:
+        return [" ".join(words)]
+    chunks: list[str] = []
+    i = 0
+    while i < len(words):
+        rem = len(words) - i
+        if rem == 4 and words_per_chunk >= 3:
+            chunks.append(" ".join(words[i : i + 2]))
+            chunks.append(" ".join(words[i + 2 : i + 4]))
+            break
+        step = min(words_per_chunk, rem)
+        chunks.append(" ".join(words[i : i + step]))
+        i += step
+    return chunks
+
+
+def build_dialogue_subtitles(
+    turn_timings: list[dict],
+    words_per_chunk: int = 3,
+    language: str | None = None,
+) -> list[tuple[tuple[float, float], str, str]]:
+    """Build 100%-covered speaker-colored subtitles aligned via acoustic speech-energy CDF."""
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    subtitles: list[tuple[tuple[float, float], str, str]] = []
+
+    for turn in turn_timings:
+        raw_text = str(turn.get("text") or "").strip()
+        clean_text = nepali_punctuation(raw_text) if lang in ("ne", "hi") else raw_text
+        chunks = _chunk_turn_words(clean_text, words_per_chunk=words_per_chunk)
+        if not chunks:
+            continue
+
+        start = float(turn.get("start", 0.0))
+        end = float(turn.get("end", start + max(0.4, float(turn.get("duration", 0.8)))))
+        dur = max(0.15, end - start)
+        color = str(turn.get("caption_color") or "#FFFFFF")
+        weights = [max(2, len(c.replace(" ", ""))) for c in chunks]
+        total_w = float(sum(weights))
+
+        # Map word-chunk boundaries through cumulative active vocal energy so pauses never skew words.
+        cdf = None
+        audio_path = turn.get("audio_path")
+        if audio_path and os.path.exists(audio_path):
+            try:
+                mono = decode_audio_pcm(audio_path, fps=16000, channels=1)
+                win = 160  # 10ms energy bins
+                n_bins = len(mono) // win
+                if n_bins >= 3:
+                    rms_bins = np.sqrt(np.mean(mono[: n_bins * win].reshape(n_bins, win) ** 2, axis=1))
+                    vocal_energy = np.where(rms_bins > 0.015, rms_bins ** 0.75, 0.0)
+                    total_e = float(np.sum(vocal_energy))
+                    if total_e > 1e-6:
+                        cdf = np.cumsum(vocal_energy) / total_e
+            except Exception:  # noqa: BLE001 - fall back cleanly for fake test audio stubs
+                cdf = None
+
+        cum_w = 0.0
+        for chunk, w in zip(chunks, weights):
+            frac_s = cum_w / total_w
+            frac_e = (cum_w + w) / total_w
+            cum_w += w
+
+            if cdf is not None:
+                n_bins = len(cdf)
+                target_s = min(0.999, frac_s + 1e-4) if cum_w > w else 0.0
+                target_e = max(target_s, frac_e - 1e-4)
+                bin_s = int(np.searchsorted(cdf, target_s, side="left"))
+                bin_e = int(np.searchsorted(cdf, target_e, side="left"))
+                c_start = start + (min(bin_s, n_bins - 1) / float(n_bins)) * dur
+                c_end = start + (max(min(bin_e + 1, n_bins), bin_s + 1) / float(n_bins)) * dur
+            else:
+                c_start = start + frac_s * dur
+                c_end = start + frac_e * dur
+
+            c_start = max(start, min(c_start, end - 0.08))
+            c_end = min(end, max(c_start + 0.08, c_end))
+            subtitles.append(((round(c_start, 2), round(c_end, 2)), chunk, color))
+
+    return subtitles
+
+
 def synthesize_turn_audio(
     text: str,
     output_path: str,
@@ -269,29 +419,78 @@ def generate_dialogue_audio(
     }
 
     fps = 44100
-    segments: list[tuple[dict, np.ndarray, float]] = []
-    for idx, turn in enumerate(turns):
+    max_workers = max(1, min(len(turns), settings.MAX_PARALLEL_SCENES))
+
+    def _prepare_turn(idx_and_turn: tuple[int, object]) -> tuple[dict, np.ndarray, float]:
+        idx, turn = idx_and_turn
         tid = turn.speaker_id if hasattr(turn, "speaker_id") else turn["speaker_id"]
         text = turn.text if hasattr(turn, "text") else turn["text"]
         delivery = turn.delivery if hasattr(turn, "delivery") else turn.get("delivery", "")
         interrupt = bool(turn.interrupt if hasattr(turn, "interrupt") else turn.get("interrupt", False))
         voice_name = voice_map.get(tid, "Puck")
 
+        word_count = max(1, len(str(text).split()))
+        expected_max = max(4.2, word_count * 0.65 + 1.2)
         turn_path = str(audio_dir_path / f"turn_{idx:02d}.mp3")
-        if not os.path.exists(turn_path):
-            synthesize_turn_audio(
-                text=text,
-                output_path=turn_path,
-                voice_name=voice_name,
-                language=lang,
-                delivery_prompt=delivery,
-                additional_prompt=additional_prompt,
-            )
 
-        raw_arr = decode_audio_pcm(turn_path, fps=fps, channels=2)
-        trimmed = _trim_silence(raw_arr, fps)
+        best_arr = None
+        best_dur = 999.0
+        max_attempts = 1 if os.path.exists(turn_path) else 3
+
+        for attempt in range(max_attempts):
+            if attempt > 0 or not os.path.exists(turn_path):
+                synth_text = text
+                prompt_cue = delivery
+                if attempt > 0:
+                    # Exclamation marks mid-line occasionally cause Gemini TTS to repeat a phrase twice.
+                    if "!" in synth_text:
+                        parts = [p.strip() for p in re.split(r"!+", synth_text) if p.strip()]
+                        synth_text = ", ".join(parts) + ("।" if lang in ("ne", "hi") else ".")
+                    prompt_cue = (
+                        f"Read cleanly in ONE single brisk continuous take with zero repetition and zero extra pauses. "
+                        f"{delivery}"
+                    )
+                synthesize_turn_audio(
+                    text=synth_text,
+                    output_path=turn_path,
+                    voice_name=voice_name,
+                    language=lang,
+                    delivery_prompt=prompt_cue,
+                    additional_prompt=additional_prompt,
+                )
+
+            raw_arr = decode_audio_pcm(turn_path, fps=fps, channels=2)
+            cleaned = _trim_silence(raw_arr, fps)
+            cleaned = _compress_internal_silences(cleaned, fps)
+            cleaned = _normalize_turn_loudness(cleaned)
+            dur = len(cleaned) / float(fps)
+
+            if dur >= 0.25 and (best_arr is None or dur < best_dur):
+                best_arr = cleaned
+                best_dur = dur
+
+            if 0.25 <= dur <= expected_max:
+                break
+            if attempt < max_attempts - 1:
+                logger.warning(
+                    "Turn %d duration %.2fs out of bounds (expected <= %.2fs for %d words); retrying brisk TTS (%d/%d)",
+                    idx, dur, expected_max, word_count, attempt + 1, max_attempts,
+                )
+
+        if best_arr is None:
+            raw_arr = decode_audio_pcm(turn_path, fps=fps, channels=2)
+            best_arr = _normalize_turn_loudness(_trim_silence(raw_arr, fps))
+            best_dur = len(best_arr) / float(fps)
+
+        # Persist the cleaned/pause-compressed clip back so 30fps lip-sync matches millisecond-for-millisecond.
+        cleaned_clip = AudioArrayClip(np.ascontiguousarray(best_arr, dtype=np.float64), fps=fps)
+        try:
+            cleaned_clip.write_audiofile(turn_path, codec="libmp3lame", logger=None)
+        finally:
+            cleaned_clip.close()
+
         meta = speaker_meta.get(tid, {"name": tid, "color": "#FFFFFF"})
-        segments.append((
+        return (
             {
                 "index": idx,
                 "speaker_id": tid,
@@ -302,9 +501,12 @@ def generate_dialogue_audio(
                 "interrupt": interrupt,
                 "audio_path": turn_path,
             },
-            trimmed,
-            len(trimmed) / float(fps),
-        ))
+            best_arr,
+            best_dur,
+        )
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        segments = list(executor.map(_prepare_turn, enumerate(turns)))
 
     if not segments:
         raise ValueError("Dialogue has no spoken turns to synthesize")

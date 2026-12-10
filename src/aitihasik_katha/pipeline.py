@@ -8,7 +8,12 @@ from urllib.parse import urljoin
 
 from .core.logging import get_logger
 from .core.settings import ensure_directories, settings
-from .services.audio_service import generate_audio, generate_dialogue_audio, get_audio_duration
+from .services.audio_service import (
+    build_dialogue_subtitles,
+    generate_audio,
+    generate_dialogue_audio,
+    get_audio_duration,
+)
 from .services.caption_service import generate_caption
 from .services.character_service import (
     build_character_sheet,
@@ -23,12 +28,13 @@ from .services.real_media_service import find_real_media
 from .services.instagram_service import get_instagram_service
 from .services.lipsync_service import extract_lipsync_tracks, extract_single_speaker_lipsync
 from .services.music_service import get_background_music
+from .services.qa_3d_service import verify_3d_video_output
 from .services.reference_service import resolve_reference
 from .services.render_3d_service import render_3d_video
 from .services.video_generation_service import VideoBlockedError, clip_duration, generate_scene_clip
 from .services.scene_timing import Subtitle, compute_scene_durations, split_into_scenes
 from .services.story_service import write_story
-from .services.subtitle_service import generate_transcription, get_subtitle
+from .services.subtitle_service import align_subtitles_to_script, generate_transcription, get_subtitle
 from .services.thumbnail_service import plan_cover, render_cover
 from .services.video_service import MOTIONS, animate_still, fit_clip_to_duration, merge_video_clips, real_video_clip
 from .storage import run_store
@@ -114,6 +120,8 @@ def _generate_audio_stage(
             except TypeError:
                 transcription = generate_transcription(audio_output_filepath)
         subtitles = get_subtitle(transcription)
+        if story and subtitles:
+            subtitles = align_subtitles_to_script(subtitles, story, language=lang)
         subs_path.parent.mkdir(parents=True, exist_ok=True)
         subs_path.write_text(json.dumps(subtitles, ensure_ascii=False, indent=2), encoding="utf-8")
     return audio_output_filepath, total_audio_duration, subtitles
@@ -212,19 +220,7 @@ def _generate_dialogue_audio_stage(
             for item in raw_subs
         ]
     else:
-        plain = script.to_plain_text()
-        if lang in ("ne", "hi"):
-            plain = expand_nepali_abbreviations(plain)
-        phrase_hints = list(dict.fromkeys(w.strip("।?!,.;:\"'()") for w in plain.split() if len(w.strip("।?!,.;:\"'()")) > 1))
-        try:
-            transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints, language=lang)
-        except TypeError:
-            try:
-                transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints)
-            except TypeError:
-                transcription = generate_transcription(audio_output_filepath)
-        raw_subtitles = get_subtitle(transcription)
-        subtitles = _tag_dialogue_subtitles(raw_subtitles, turn_timings)
+        subtitles = build_dialogue_subtitles(turn_timings, words_per_chunk=3, language=lang)
         subs_path.parent.mkdir(parents=True, exist_ok=True)
         subs_path.write_text(json.dumps(subtitles, ensure_ascii=False, indent=2), encoding="utf-8")
 
@@ -513,7 +509,7 @@ def _assemble_video_stage(
         bg_music = get_background_music(topic=topic, story=story, plan=plan)
     merge_kwargs = dict(
         voice_over=audio_filepath,
-        subtitles=subtitles,
+        subtitles=(subtitles if settings.SHOW_CAPTIONS else None),
         clip_filenames=clip_filenames,
         hook_title=cover,
         branding=True,
@@ -798,6 +794,8 @@ def run_pipeline_v1(
                 music=music,
                 transition_style="none",
             )
+            if final_video_path and os.path.exists(final_video_path) and os.path.getsize(final_video_path) > 10000:
+                verify_3d_video_output(run_path, expected_fps=settings.RENDER_3D_FPS)
         else:
             if dialogue_script is not None:
                 with ThreadPoolExecutor(max_workers=2) as executor:

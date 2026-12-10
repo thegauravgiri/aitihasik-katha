@@ -79,3 +79,22 @@ def test_generate_transcription_configures_language_codes(monkeypatch):
     subtitle_service._generate_transcription("gs://fake/audio.mp3", language="ne")
 
     assert captured == [["en-US"], ["hi-IN"], ["ne-NP"]]
+
+
+def test_align_subtitles_to_script_fixes_garbled_stt_words_and_preserves_timings():
+    from aitihasik_katha.services.subtitle_service import align_subtitles_to_script
+
+    stt = [
+        ((0.0, 0.4), "नेपाल"),
+        ((0.4, 0.9), "बिक्रम"),
+        ((0.9, 1.4), "सम्बत"),
+        ((1.4, 1.9), "चलाउँछ।"),
+    ]
+    script = "नेपाल विक्रम संवत् चलाउँछ।"
+    aligned = align_subtitles_to_script(stt, script, language="ne")
+
+    assert [w for _, w in aligned] == ["नेपाल", "विक्रम", "संवत्", "चलाउँछ।"]
+    assert aligned[0][0] == (0.0, 0.4)
+    assert aligned[1][0][0] >= 0.4
+    assert aligned[2][0][1] <= 1.45
+    assert aligned[3][0] == (1.4, 1.9)

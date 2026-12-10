@@ -83,6 +83,8 @@ class Settings(BaseSettings):
     # Grain, vignette and a touch of contrast on every shot so generated frames and real photos
     # look like one documentary.
     FILM_LOOK: bool = True
+    # Burn word-by-word captions onto the rendered video. Can be overridden via --captions / --no-captions.
+    SHOW_CAPTIONS: bool = True
     # Show the hook title card overlaid across the video's opening seconds.
     # Off by default: keep opening seconds clean and cinematic without text obscuring the visual hook.
     SHOW_HOOK_TITLE: bool = False

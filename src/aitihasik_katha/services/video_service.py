@@ -186,9 +186,9 @@ def _build_reels_caption_clip(
     caption_text = format_text(nepali_punctuation(text)).upper()
     caption_font = str(Path("data/fonts/NotoSerifDevanagari-ExtraBold.ttf"))
 
-    font_size = max(48, int(video_w * 0.076))
+    font_size = max(42, int(video_w * 0.064))
     max_text_width = int(video_w * 0.88)
-    caption_box_h = int(video_h * 0.22)
+    caption_box_h = int(video_h * 0.20)
 
     text_kwargs = dict(
         text=caption_text,
@@ -230,8 +230,8 @@ def _build_reels_caption_clip(
         bg_color=None,
     ).with_effects([vfx.Resize(_bump_scale)])
 
-    # Position in the lower-middle safe zone (above native social captions and controls)
-    target_center_y = int(video_h * 0.65)
+    # Position in the lower safe zone over chest/table (never covering faces/mouths or Instagram's bottom UI)
+    target_center_y = int(video_h * 0.75)
     caption_y = max(0, target_center_y - (animated_caption.h // 2))
 
     full_frame_caption = CompositeVideoClip(
@@ -491,6 +491,7 @@ def merge_video_clips(
     show_hook_title: bool | None = None,
     transition_style: str | None = None,
     transition_duration: float | None = None,
+    fps: int | None = None,
 ) -> str | None:
     if clip_filenames:
         videos = [v for v in clip_filenames if v.lower().endswith(".mp4")]
@@ -560,7 +561,10 @@ def merge_video_clips(
         tracks = [final_clip.audio, bgm_clip] if final_clip.audio else [bgm_clip]
         final_clip = final_clip.with_audio(CompositeAudioClip(tracks))
 
-    final_clip.write_videofile(output_path, codec="libx264", audio_codec="aac", fps=24)
+    src_fps = getattr(video_clips[0], "fps", None)
+    detected_fps = int(round(src_fps)) if isinstance(src_fps, (int, float)) and 24 <= src_fps <= 60 else 24
+    target_fps = int(fps) if fps else detected_fps
+    final_clip.write_videofile(output_path, codec="libx264", audio_codec="aac", fps=target_fps)
 
     final_clip.close()
     for clip in video_clips:

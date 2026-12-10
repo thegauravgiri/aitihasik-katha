@@ -6,12 +6,12 @@ function easeOutCubic(x) {
 }
 
 const PRESETS = {
-  two_shot: { pos: [0.0, 1.38, 4.45], look: [0.0, 1.14, 0.0] },
-  closeup_left: { pos: [-0.40, 1.30, 3.00], look: [-0.47, 1.16, 0.0] },
-  closeup_right: { pos: [0.40, 1.30, 3.00], look: [0.47, 1.16, 0.0] },
-  ots_left: { pos: [-0.96, 1.38, 2.72], look: [0.42, 1.12, 0.0] },
-  ots_right: { pos: [0.96, 1.38, 2.72], look: [-0.42, 1.12, 0.0] },
-  orbit_reveal: { pos: [0.65, 1.48, 4.05], look: [0.0, 1.15, 0.0] },
+  two_shot: { pos: [0.0, 1.34, 5.45], look: [0.0, 1.06, 0.0] },
+  closeup_left: { pos: [-0.74, 1.24, 3.18], look: [-0.64, 1.05, 0.0] },
+  closeup_right: { pos: [0.74, 1.24, 3.18], look: [0.64, 1.05, 0.0] },
+  ots_left: { pos: [-1.20, 1.32, 2.95], look: [0.58, 1.04, 0.0] },
+  ots_right: { pos: [1.20, 1.32, 2.95], look: [-0.58, 1.04, 0.0] },
+  orbit_reveal: { pos: [0.65, 1.44, 5.25], look: [0.0, 1.08, 0.0] },
 };
 
 export function createCameraController(camera) {
@@ -27,23 +27,23 @@ export function createCameraController(camera) {
 
       const hasCard = Boolean(activeTurn && (activeTurn.card_title || activeTurn.photo_data_uri));
       const cardHeadroomY = hasCard ? 0.24 : 0.0;
-      const cardPullbackZ = hasCard ? 0.55 : 0.0;
+      const cardPullbackZ = hasCard ? 0.62 : 0.0;
 
       let base = PRESETS[presetName];
       if (presetName === 'crash_zoom') {
         const side = activeTurn ? characterSideMap.get(activeTurn.speaker_id) : 'center';
-        const anchorX = side === 'left' ? -0.47 : side === 'right' ? 0.47 : 0.0;
-        const zoomP = easeOutCubic(Math.min(1, elapsed / 0.24));
+        const anchorX = side === 'left' ? -0.64 : side === 'right' ? 0.64 : 0.0;
+        const zoomP = easeOutCubic(Math.min(1, elapsed / 0.25));
         targetPos.set(
-          anchorX * 0.85,
-          THREE.MathUtils.lerp(1.36, 1.30, zoomP) + cardHeadroomY * 0.5,
-          THREE.MathUtils.lerp(3.60, 2.75, zoomP) + cardPullbackZ
+          anchorX * 1.12,
+          THREE.MathUtils.lerp(1.32, 1.25, zoomP) + cardHeadroomY * 0.5,
+          THREE.MathUtils.lerp(3.95, 3.05, zoomP) + cardPullbackZ
         );
-        targetLook.set(anchorX, 1.18 + cardHeadroomY, 0.0);
+        targetLook.set(anchorX, 1.08 + cardHeadroomY, 0.0);
       } else if (presetName === 'orbit_reveal') {
-        const sweep = THREE.MathUtils.lerp(-0.55, 0.55, easeOutCubic(progress));
-        targetPos.set(sweep, 1.48 + cardHeadroomY * 0.5, 4.05 + cardPullbackZ);
-        targetLook.set(0.0, 1.15 + cardHeadroomY, 0.0);
+        const sweep = THREE.MathUtils.lerp(-0.65, 0.65, easeOutCubic(progress));
+        targetPos.set(sweep, 1.44 + cardHeadroomY * 0.5, 5.25 + cardPullbackZ);
+        targetLook.set(0.0, 1.08 + cardHeadroomY, 0.0);
       } else {
         base = base || PRESETS.two_shot;
         const pushZ = progress * -0.14;
@@ -52,16 +52,16 @@ export function createCameraController(camera) {
       }
 
       // Subtle cinematic handheld drift.
-      const swayX = Math.sin(t * 1.15) * 0.018;
-      const swayY = Math.cos(t * 1.45) * 0.014;
+      const swayX = Math.sin(t * 1.1) * 0.015;
+      const swayY = Math.cos(t * 1.4) * 0.012;
 
-      // Punchy impact micro-shake on shocked/slam beats.
+      // Impact micro-shake on shocked/table_slam beats.
       let shakeX = 0;
       let shakeY = 0;
       if (activeTurn && (activeTurn.gesture === 'table_slam' || activeTurn.expression === 'shocked') && elapsed < 0.35) {
         const decay = 1.0 - elapsed / 0.35;
-        shakeX = Math.sin(elapsed * 55) * 0.025 * decay;
-        shakeY = Math.cos(elapsed * 68) * 0.022 * decay;
+        shakeX = Math.sin(elapsed * 55) * 0.022 * decay;
+        shakeY = Math.cos(elapsed * 68) * 0.018 * decay;
       }
 
       camera.position.set(targetPos.x + swayX + shakeX, targetPos.y + swayY + shakeY, targetPos.z);

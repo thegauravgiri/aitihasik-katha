@@ -613,3 +613,28 @@ def test_pipeline_3d_dialogue_mode_skips_ai_image_and_video(wired_pipeline, monk
         assert (out_dir / fname).exists(), fname
 
 
+def test_cli_captions_toggle_and_pipeline_respects_show_captions_false(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["run", "--no-captions"]).captions is False
+    assert parser.parse_args(["run", "--captions"]).captions is True
+    assert parser.parse_args(["run"]).captions is None
+
+    _, calls = wired_pipeline
+    monkeypatch.setattr(settings, "SHOW_CAPTIONS", False)
+    seen_subs = []
+
+    def _capture_merge(output_path, voice_over, subtitles, clip_filenames, hook_title=None, branding=False,
+                       background_music=None):
+        seen_subs.append(subtitles)
+        calls.append(("merge", tuple(clip_filenames), hook_title))
+        return output_path
+
+    monkeypatch.setattr(pipeline, "merge_video_clips", _capture_merge)
+    monkeypatch.setattr(pipeline, "get_subtitle", lambda response: [((0.0, 0.5), "one")])
+    pipeline.run_pipeline_v1(topic="test", run_id="no-caps-run")
+
+    assert seen_subs == [None]
+
+

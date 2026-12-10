@@ -65,6 +65,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Background music override: audio file path, 'none' to disable, or custom style prompt",
     )
     pipeline_cmd.add_argument(
+        "--captions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Burn on-screen captions into the video (use --no-captions to disable; default: SHOW_CAPTIONS)",
+    )
+    pipeline_cmd.add_argument(
         "--publish",
         action="store_true",
         help="Post to Instagram as soon as the video is made (default: stop for review, then use "
@@ -136,6 +142,8 @@ def main() -> None:
             settings.CLIP_MODE = args.mode
         if args.format:
             settings.STORY_FORMAT = args.format
+        if args.captions is not None:
+            settings.SHOW_CAPTIONS = args.captions
         if args.video_model:
             settings.VIDEO_MODEL = args.video_model
         if args.publish:

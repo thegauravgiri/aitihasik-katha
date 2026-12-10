@@ -22,15 +22,15 @@ renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 let state = null;
 
 function setupLights(scene, palette = {}) {
-  const hemi = new THREE.HemisphereLight(0xffe8d6, 0x1c2541, 0.95);
+  const hemi = new THREE.HemisphereLight(0xffe8d6, 0x1c2541, 0.98);
   scene.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.35);
-  keyLight.position.set(1.8, 3.4, 3.2);
+  const keyLight = new THREE.DirectionalLight(0xfff1dc, 2.25);
+  keyLight.position.set(1.9, 3.6, 3.4);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(1024, 1024);
   keyLight.shadow.camera.near = 0.5;
-  keyLight.shadow.camera.far = 10;
+  keyLight.shadow.camera.far = 12;
   keyLight.shadow.bias = -0.001;
   scene.add(keyLight);
 
@@ -38,14 +38,14 @@ function setupLights(scene, palette = {}) {
     new THREE.Color(palette.accent_secondary || '#60a5fa'),
     0.85
   );
-  fillLight.position.set(-2.6, 2.0, 2.0);
+  fillLight.position.set(-2.8, 2.2, 2.4);
   scene.add(fillLight);
 
   const rimLight = new THREE.DirectionalLight(
     new THREE.Color(palette.accent_primary || '#ff9e2c'),
-    1.55
+    1.45
   );
-  rimLight.position.set(0.0, 2.8, -2.5);
+  rimLight.position.set(0.0, 2.9, -2.5);
   scene.add(rimLight);
 }
 
@@ -58,14 +58,15 @@ window.initStudio = async function initStudio(sceneConfig, lipsyncData, width = 
   setupLights(scene, palette);
   const envController = buildEnvironment(sceneConfig.environment || 'chiya_pasal', scene, palette);
 
-  const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 40);
+  // Tighter 34deg portrait lens prevents edge distortion and eliminates closeup photobombing.
+  const camera = new THREE.PerspectiveCamera(34, width / height, 0.1, 40);
   const camController = createCameraController(camera);
 
   const characters = new Map();
   const sideMap = new Map();
   const seatPositions = {
-    left: { x: -0.47, y: 0.14, z: 0.0, yaw: 0.22 },
-    right: { x: 0.47, y: 0.14, z: 0.0, yaw: -0.22 },
+    left: { x: -0.64, y: 0.14, z: 0.0, yaw: 0.24 },
+    right: { x: 0.64, y: 0.14, z: 0.0, yaw: -0.24 },
     center: { x: 0.0, y: 0.14, z: 0.0, yaw: 0.0 },
   };
 
@@ -103,42 +104,67 @@ window.renderAtTime = function renderAtTime(tSeconds) {
   if (!state) return;
   const { scene, camera, camController, envController, characters, sideMap, cardRig, turns, fps, tracks } = state;
 
-  let activeTurn = null;
-  for (const turn of turns) {
-    if (tSeconds >= turn.start && tSeconds <= turn.end) {
-      activeTurn = turn;
+  let activeIdx = -1;
+  for (let i = 0; i < turns.length; i++) {
+    if (tSeconds >= turns[i].start && tSeconds <= turns[i].end) {
+      activeIdx = i;
       break;
     }
   }
-  if (!activeTurn && turns.length > 0) {
-    activeTurn = tSeconds < turns[0].start ? turns[0] : turns[turns.length - 1];
+  if (activeIdx === -1 && turns.length > 0) {
+    activeIdx = tSeconds < turns[0].start ? 0 : turns.length - 1;
   }
+  const activeTurn = activeIdx >= 0 ? turns[activeIdx] : null;
+  const prevTurn = activeIdx > 0 ? turns[activeIdx - 1] : activeTurn;
+  const turnBlend =
+    activeTurn && activeIdx > 0
+      ? Math.max(0.0, Math.min(1.0, (tSeconds - activeTurn.start) / 0.18))
+      : 1.0;
 
   const frameIdx = Math.max(0, Math.round(tSeconds * fps));
   envController.update(tSeconds);
 
   const activeSpeakerId = activeTurn ? activeTurn.speaker_id : null;
-  const activeSide = activeSpeakerId ? sideMap.get(activeSpeakerId) : 'center';
+  const prevSpeakerId = prevTurn ? prevTurn.speaker_id : activeSpeakerId;
 
   for (const [sid, { rig, cfg }] of characters.entries()) {
     const isSpeaking = sid === activeSpeakerId;
+    const wasSpeaking = sid === prevSpeakerId;
     const track = tracks[sid];
     const jaw = track && track.jaw && frameIdx < track.jaw.length ? track.jaw[frameIdx] : 0.0;
     const wide = track && track.wide && frameIdx < track.wide.length ? track.wide[frameIdx] : 0.25;
     const energy = track && track.energy && frameIdx < track.energy.length ? track.energy[frameIdx] : 0.0;
 
     let partnerLookX = 0;
-    if (cfg.side === 'left') partnerLookX = isSpeaking ? 0.25 : 1.0;
-    else if (cfg.side === 'right') partnerLookX = isSpeaking ? -0.25 : -1.0;
+    let prevPartnerLookX = 0;
+    if (cfg.side === 'left') {
+      partnerLookX = isSpeaking ? 0.22 : 0.96;
+      prevPartnerLookX = wasSpeaking ? 0.22 : 0.96;
+    } else if (cfg.side === 'right') {
+      partnerLookX = isSpeaking ? -0.22 : -0.96;
+      prevPartnerLookX = wasSpeaking ? -0.22 : -0.96;
+    }
+
+    const activeExpr = isSpeaking && activeTurn
+      ? activeTurn.expression
+      : (activeTurn && activeTurn.expression === 'shocked' ? 'shocked' : 'neutral');
+    const prevExpr = wasSpeaking && prevTurn
+      ? prevTurn.expression
+      : (prevTurn && prevTurn.expression === 'shocked' ? 'shocked' : 'neutral');
 
     rig.update(tSeconds, {
       speaking: isSpeaking,
       jaw,
       wide,
       energy,
-      expression: isSpeaking && activeTurn ? activeTurn.expression : (activeTurn && activeTurn.expression === 'shocked' ? 'shocked' : 'neutral'),
+      expression: activeExpr,
       gesture: isSpeaking && activeTurn ? activeTurn.gesture : 'talk',
       partnerLookX,
+      prevSpeaking: wasSpeaking,
+      prevExpression: prevExpr,
+      prevGesture: wasSpeaking && prevTurn ? prevTurn.gesture : 'talk',
+      prevPartnerLookX,
+      turnBlend,
     });
   }
 

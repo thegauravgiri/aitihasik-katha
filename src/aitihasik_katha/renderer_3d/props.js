@@ -147,9 +147,9 @@ export async function createCardRig(scene, turns, palette = {}) {
         statPlane.material.needsUpdate = true;
       }
 
-      // Position card cleanly at z=-1.75 (in front of characters) in upper safe zone (~20-34% from top).
+      // Position card cleanly at z=-2.05 in upper safe zone (~14-34% from top under 34deg FOV).
       camera.updateMatrixWorld();
-      const localOffset = new THREE.Vector3(0, 0.35 + Math.sin(t * 2.5) * 0.01, -1.75);
+      const localOffset = new THREE.Vector3(0, 0.36 + Math.sin(t * 2.5) * 0.01, -2.05);
       cardGroup.position.copy(localOffset.applyMatrix4(camera.matrixWorld));
       cardGroup.quaternion.copy(camera.quaternion);
       cardGroup.rotateY(Math.sin(t * 2.1) * 0.06);
