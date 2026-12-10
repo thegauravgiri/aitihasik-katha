@@ -110,11 +110,11 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
       crowd.push(b);
     }
 
-    let lastZ = 2.8;
+    let lastZ = -2.4;
     return {
       update(p, t, camera) {
         world.update(t);
-        const zPos = kit.lerp(2.8, -2.0, kit.easeInOut(p));
+        const zPos = kit.lerp(-2.4, 2.4, kit.easeInOut(p));
         const dz = Math.abs(zPos - lastZ);
         lastZ = zPos;
         car.root.position.set(0, Math.abs(Math.sin(t * 14)) * 0.008, zPos);
@@ -140,7 +140,7 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
       dismantled: true,
     });
     car.root.position.y = car.carryHeight; // 0.96 shoulder level -> car chassis sits at 1.18+
-    car.root.rotation.y = dir < 0 ? Math.PI : 0; // Downhill carries facing backward/downhill
+    car.root.rotation.y = dir < 0 ? Math.PI : 0; // Face exact travel direction (+Z uphill / -Z downhill)
     convoy.add(car.root);
     // Tag car.body specifically so exterior bamboo poles don't false-collide with porter shoulders!
     tagCollider(car.body, 'vehicle', 'carried_car');
@@ -149,7 +149,7 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
     convoy.add(carryShadow);
 
     const porters = [];
-    const yaw = dir < 0 ? 0 : Math.PI;
+    const yaw = dir < 0 ? Math.PI : 0;
     for (const [idx, slot] of car.porterSlots.entries()) {
       const porter = makeMoodActor(kit, spec, styleBible, idx, { scale: 0.90 });
       porter.root.position.set(slot.x, 0, slot.z);
@@ -162,16 +162,15 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
     return {
       update(p, t, camera) {
         world.update(t);
-        const startZ = dir < 0 ? -2.2 : 2.2;
-        const endZ = dir < 0 ? 2.2 : -2.2;
+        const startZ = dir < 0 ? 2.2 : -2.2;
+        const endZ = dir < 0 ? -2.2 : 2.2;
         const zPos = kit.lerp(startZ, endZ, kit.easeInOut(p));
         const walkDist = Math.abs(zPos - startZ);
         const bob = Math.abs(Math.sin(walkDist * 3.8)) * 0.035;
         convoy.position.set(0, 0, zPos);
         car.root.position.y = car.carryHeight + bob;
         for (const [idx, item] of porters.entries()) {
-          // Flip carrySide if facing +z (downhill) so inner arm always braces inner pole!
-          const effectiveSide = yaw === 0 ? -item.slot.side : item.slot.side;
+          const effectiveSide = yaw === 0 ? item.slot.side : -item.slot.side;
           item.actor.animate(t + idx * 0.12, {
             walk: 0.92,
             walkPhase: walkDist * 3.8 + (idx % 2) * 0.25,
@@ -247,6 +246,7 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
     }
 
     const car = kit.makeVehicle(vehicleType, { color: carColor, trimColor: accentColor, convertible: true });
+    car.root.rotation.y = Math.PI; // Nose & headlights face -Z straight into the roadblock
     const driver = makeMoodActor(kit, spec, styleBible, 0);
     car.mountDriver(driver);
     scene.add(car.root);
@@ -344,15 +344,15 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
     return {
       update(p, t, camera) {
         world.update(t);
-        const shift = kit.lerp(1.4, -1.6, kit.easeInOut(p));
-        const walkDist = Math.abs(shift - 1.4);
+        const shift = kit.lerp(-1.6, 1.4, kit.easeInOut(p));
+        const walkDist = Math.abs(shift + 1.6);
         for (const [i, item] of porters.entries()) {
           item.actor.root.position.set(item.baseX, 0, item.baseZ + shift);
-          // Angle 55deg diagonally so both the porter faces and woven doko baskets + red petrol cans stay clearly visible!
-          item.actor.root.rotation.y = Math.PI * 0.72;
+          // Face forward (+Z) with slight diagonal yaw so feet walk forward while side-3/4 dokos & red petrol cans show!
+          item.actor.root.rotation.y = 0.22;
           item.actor.animate(t + i * 0.25, { walk: 0.9, walkPhase: walkDist * 4.0 + i * 0.4, gesture: 'talk' });
         }
-        camera.position.set(kit.lerp(4.4, 3.8, p), 1.95, shift + 4.8);
+        camera.position.set(kit.lerp(4.4, 3.8, p), 1.95, shift + 4.4);
         camera.lookAt(0, 1.05, shift);
       },
     };
@@ -442,7 +442,7 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
     return {
       update(p, t, camera) {
         world.update(t);
-        const zPos = kit.lerp(3.2, -3.2, kit.easeInOut(p));
+        const zPos = kit.lerp(-3.2, 3.2, kit.easeInOut(p));
         const yPos = kit.lerp(0.0, 1.45, kit.easeInOut(p));
         plane.root.position.set(Math.sin(p * Math.PI) * 0.35, yPos, zPos);
         plane.root.rotation.set(-0.10, Math.sin(p * Math.PI) * 0.15, -Math.sin(p * Math.PI) * 0.14);
@@ -523,10 +523,10 @@ export function buildDioramaScene(THREE, kit, scene, spec = {}, styleBible = {},
   return {
     update(p, t, camera) {
       world.update(t);
-      const travel = kit.lerp(1.6, -1.2, kit.easeInOut(p));
+      const travel = kit.lerp(-1.4, 1.6, kit.easeInOut(p));
       for (const [i, item] of heroActors.entries()) {
         item.actor.root.position.set(item.baseX, 0, item.baseZ + travel);
-        item.actor.animate(t + i * 0.35, { walk: 0.75, walkPhase: Math.abs(travel - 1.6) * 4.0, ...moodToAnim(mood) });
+        item.actor.animate(t + i * 0.35, { walk: 0.75, walkPhase: Math.abs(travel + 1.4) * 4.0, ...moodToAnim(mood) });
       }
       applyCameraPreset(THREE, kit, camera, camAngle, p, [0, 1.0, travel], 6.0);
     },
