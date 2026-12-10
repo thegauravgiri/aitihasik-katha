@@ -47,6 +47,7 @@ VALID_VEHICLE_TYPES = ("vintage_car", "modern_car", "airplane", "bus")
 
 MAX_CARDS_IN_STORYBOARD = 4
 MAX_VISION_FIXES = 4
+MAX_VISION_ROUNDS = 2
 
 STORYBOARD_PLAN_PROMPT = """You are the Lead 3D Animation Director for a clean, cohesive vertical (9:16) Pixar-clay 3D diorama storytelling series about Nepal & world history.
 Instead of writing raw coordinates, you direct EACH beat by picking one of our 12 collision-tested, pre-aligned 3D diorama archetypes and a matching 3D world so every shot looks crisp, cinematic, smoothly animated, and visually consistent from start to finish!
@@ -142,8 +143,9 @@ Available camera_angles: three_quarter, low_push, high_wide, front_track, orbit
 
 Inspect EACH numbered tile carefully:
 - Are any 3D objects intersecting/clipping awkwardly or blocked?
-- Is the main subject framed well inside the 9:16 portrait tile (not zoomed in way too close or clipped)?
-- Does the tile match its `visual_summary`?
+- Is the main subject framed well inside the 9:16 portrait tile (not zoomed in way too close, cropped at edges, or facing backwards)?
+- Does the tile visually match BOTH its `narration` line AND `visual_summary`?
+- Do 3+ consecutive tiles look overly identical when a different world or camera angle would add variety?
 
 Only flag scenes that genuinely need an adjustment (max 4). For each flagged tile, specify a better `archetype`, `world`, `camera_angle`, `direction`, `mood`, `smoke`, or `sign_text` patch.
 Return ONLY JSON:
@@ -461,7 +463,7 @@ def critique_storyboard_contact_sheet(
     if not png_path.exists():
         return []
     manifest = "\n".join(
-        f"#{s['index']} [archetype={s.get('archetype')}, world={s.get('world')}, cam={s.get('camera_angle')}]: {s.get('visual_summary')}"
+        f"#{s['index']} [archetype={s.get('archetype')}, world={s.get('world')}, cam={s.get('camera_angle')}] | narration={s.get('text')!r} | visual={s.get('visual_summary')}"
         for s in scenes
     )
     prompt = VISION_CRITIQUE_PROMPT.format(
@@ -568,12 +570,18 @@ def build_and_verify_3d_storyboard(
         )
         plan_path.write_text(json.dumps(storyboard_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
 
-    # 2. Gemini Vision QA review over labeled contact sheet -> apply safe declarative patches & re-probe!
+    # 2. Multi-round Gemini Vision QA over labeled contact sheet -> patch & re-probe -> log audit trail!
     preview_path = output_dir / "storyboard_preview.png"
     build_storyboard_contact_sheet(probe_results, scenes, preview_path)
-    issues = critique_storyboard_contact_sheet(preview_path, scenes, topic=topic)
-    if issues:
-        logger.info("Storyboard Vision QA flagged %d scene(s) for alignment/framing polish", len(issues))
+    vision_log: list[dict] = []
+    for round_num in range(1, MAX_VISION_ROUNDS + 1):
+        issues = critique_storyboard_contact_sheet(preview_path, scenes, topic=topic)
+        round_entry = {"round": round_num, "issues": issues, "applied": []}
+        if not issues:
+            vision_log.append(round_entry)
+            break
+
+        logger.info("Storyboard Vision QA (round %d/%d) flagged %d scene(s)", round_num, MAX_VISION_ROUNDS, len(issues))
         by_idx = {int(s["index"]): i for i, s in enumerate(scenes)}
         patched_specs: list[dict] = []
         backups: dict[int, dict] = {}
@@ -582,22 +590,32 @@ def build_and_verify_3d_storyboard(
             pos = by_idx.get(idx)
             if pos is None:
                 continue
+            updated = _apply_scene_patch(scenes[pos], item["patch"])
+            if updated == scenes[pos]:
+                continue
             backups[idx] = dict(scenes[pos])
-            scenes[pos] = _apply_scene_patch(scenes[pos], item["patch"])
+            scenes[pos] = updated
             patched_specs.append(scenes[pos])
+            round_entry["applied"].append({"index": idx, "issue": item["issue"], "patch": item["patch"]})
 
-        if patched_specs:
-            recheck = probe_3d_storyboard_scenes(
-                patched_specs, scenes_dir=scenes_dir, palette=palette, style_bible=style_bible
-            )
-            for spec in patched_specs:
-                idx = int(spec["index"])
-                if (recheck.get(idx) or {}).get("ok"):
-                    probe_results[idx] = recheck[idx]
-                elif idx in backups:
-                    scenes[by_idx[idx]] = backups[idx]
-            plan_path.write_text(json.dumps(storyboard_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
-            build_storyboard_contact_sheet(probe_results, scenes, preview_path)
+        vision_log.append(round_entry)
+        if not patched_specs:
+            break
 
-    logger.info("3D storyboard verified (%d declarative scenes, 0 collisions)", len(scenes))
+        recheck = probe_3d_storyboard_scenes(
+            patched_specs, scenes_dir=scenes_dir, palette=palette, style_bible=style_bible
+        )
+        for spec in patched_specs:
+            idx = int(spec["index"])
+            if (recheck.get(idx) or {}).get("ok"):
+                probe_results[idx] = recheck[idx]
+            elif idx in backups:
+                scenes[by_idx[idx]] = backups[idx]
+        plan_path.write_text(json.dumps(storyboard_cfg, ensure_ascii=False, indent=2), encoding="utf-8")
+        build_storyboard_contact_sheet(probe_results, scenes, preview_path)
+
+    (output_dir / "vision_qa_log.json").write_text(
+        json.dumps(vision_log, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    logger.info("3D storyboard verified (%d declarative scenes, %d Vision QA round(s), 0 collisions)", len(scenes), len(vision_log))
     return storyboard_cfg, scenes_dir

@@ -62,11 +62,25 @@ function _getNoiseTexture(kind) {
       ctx.fillStyle = y % 16 === 0 ? 'rgba(0,0,0,0.16)' : 'rgba(255,255,255,0.06)';
       ctx.fillRect(0, y, 128, 3);
     }
-  } else if (kind === 'cobble' || kind === 'stone') {
+  } else if (kind === 'marble') {
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 0, 128, 128);
+    for (let y = 0; y < 128; y += 32) {
+      for (let x = 0; x < 128; x += 32) {
+        const alt = ((x + y) / 32) % 2 === 0;
+        ctx.fillStyle = alt ? '#f1f5f9' : '#cbd5e1';
+        ctx.fillRect(x + 1, y + 1, 30, 30);
+      }
+    }
+  } else if (kind === 'cobble' || kind === 'stone' || kind === 'brick') {
     for (let y = 0; y < 128; y += 16) {
       const off = (y / 16) % 2 === 0 ? 0 : 12;
       for (let x = -16; x < 128; x += 24) {
-        ctx.fillStyle = (x + y) % 3 === 0 ? '#c4c4c4' : '#ececec';
+        if (kind === 'brick') {
+          ctx.fillStyle = (x + y) % 3 === 0 ? '#b91c1c' : '#c2410c';
+        } else {
+          ctx.fillStyle = (x + y) % 3 === 0 ? '#c4c4c4' : '#ececec';
+        }
         ctx.fillRect(x + off + 1, y + 1, 21, 13);
       }
     }
@@ -83,7 +97,8 @@ function _getNoiseTexture(kind) {
   tex.colorSpace = THREE.SRGBColorSpace;
   tex.wrapS = THREE.RepeatWrapping;
   tex.wrapT = THREE.RepeatWrapping;
-  tex.repeat.set(kind === 'cobble' ? 6 : 2, kind === 'cobble' ? 6 : 2);
+  const rep = kind === 'cobble' || kind === 'brick' || kind === 'marble' ? 6 : 2;
+  tex.repeat.set(rep, rep);
   tex.userData.kitShared = true;
   _sharedTextures.set(kind, tex);
   return tex;
@@ -121,6 +136,10 @@ function mat(color = '#cbd5e1', kind = 'clay') {
       return new THREE.MeshStandardMaterial({ map: _getNoiseTexture('wood'), color: c, roughness: 0.72, metalness: 0.04 });
     case 'cobble':
       return new THREE.MeshStandardMaterial({ map: _getNoiseTexture('cobble'), color: c, roughness: 0.85, metalness: 0.03 });
+    case 'brick':
+      return new THREE.MeshStandardMaterial({ map: _getNoiseTexture('brick'), color: c, roughness: 0.78, metalness: 0.04 });
+    case 'marble':
+      return new THREE.MeshStandardMaterial({ map: _getNoiseTexture('marble'), color: c, roughness: 0.22, metalness: 0.06 });
     case 'stone':
     case 'dirt':
     case 'grass':
@@ -860,22 +879,93 @@ function makeProp(type, opts = {}) {
   return g;
 }
 
+function _makeMountainRange(width, depth, maxHeight, zPos, snowThreshold, rockHex, snowHex, seed = 1.0) {
+  const geo = new THREE.PlaneGeometry(width, depth, 48, 12);
+  geo.rotateX(-Math.PI / 2);
+  const pos = geo.attributes.position;
+  const colors = new Float32Array(pos.count * 3);
+  const rockCol = new THREE.Color(rockHex);
+  const snowCol = new THREE.Color(snowHex);
+  const tmpCol = new THREE.Color();
+
+  for (let i = 0; i < pos.count; i++) {
+    const x = pos.getX(i);
+    const z = pos.getZ(i);
+    // Taper to 0 along front/back Z edges so ridge blends seamlessly into valley floor.
+    const zNorm = 1.0 - Math.min(1.0, Math.abs(z) / (depth * 0.5));
+    const ridge =
+      0.52 * Math.abs(Math.sin(x * 0.14 + seed)) +
+      0.32 * Math.abs(Math.cos(x * 0.29 - seed * 1.7)) +
+      0.16 * Math.sin(x * 0.65 + seed * 3.1) * 0.5 + 0.08;
+    const y = Math.max(0, maxHeight * ridge * Math.pow(zNorm, 0.72));
+    pos.setY(i, y);
+
+    const hRatio = maxHeight > 0 ? y / maxHeight : 0;
+    const snowBlend = clamp((hRatio - snowThreshold) / 0.16, 0, 1);
+    tmpCol.copy(rockCol).lerp(snowCol, snowBlend);
+    colors[i * 3] = tmpCol.r;
+    colors[i * 3 + 1] = tmpCol.g;
+    colors[i * 3 + 2] = tmpCol.b;
+  }
+  geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+  geo.computeVertexNormals();
+  const mesh = new THREE.Mesh(
+    geo,
+    new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.88, metalness: 0.02, flatShading: true })
+  );
+  mesh.position.set(0, -0.1, zPos);
+  return mesh;
+}
+
+function _makePrayerFlags(x1, z1, x2, z2, topY = 3.85) {
+  const group = new THREE.Group();
+  const poleMat = mat('#5c3a21', 'wood');
+  for (const [px, pz] of [[x1, z1], [x2, z2]]) {
+    const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.07, topY + 0.15, 8), poleMat);
+    pole.position.set(px, (topY + 0.15) * 0.5, pz);
+    group.add(pole);
+  }
+  const flagColors = ['#2563eb', '#f8fafc', '#dc2626', '#16a34a', '#eab308'];
+  const flags = [];
+  const count = 14;
+  for (let i = 0; i < count; i++) {
+    const f = (i + 0.5) / count;
+    const fx = lerp(x1, x2, f);
+    const fz = lerp(z1, z2, f);
+    const sag = Math.sin(f * Math.PI) * 0.42;
+    const flagMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(0.32, 0.24),
+      new THREE.MeshStandardMaterial({ color: flagColors[i % flagColors.length], side: THREE.DoubleSide, roughness: 0.75 })
+    );
+    flagMesh.position.set(fx, topY - sag - 0.12, fz);
+    group.add(flagMesh);
+    flags.push({ mesh: flagMesh, phase: i * 0.65 });
+  }
+  const span = Math.hypot(x2 - x1, z2 - z1);
+  const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.015, 0.015, span, 6), mat('#e2e8f0', 'clay'));
+  rope.position.set((x1 + x2) * 0.5, topY - 0.22, (z1 + z2) * 0.5);
+  rope.rotation.z = Math.PI / 2;
+  rope.rotation.y = Math.atan2(-(z2 - z1), x2 - x1);
+  group.add(rope);
+  return { group, flags };
+}
+
 function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   const worldGroup = new THREE.Group();
   scene.add(worldGroup);
 
   const worldThemes = {
-    mountain_pass: { skyTop: '#1d4ed8', skyBot: '#93c5fd', fog: '#7dd3fc', ground: '#3f6212', trail: '#a16207', sun: '#fff4d6', sunInt: 2.3 },
-    hill_village: { skyTop: '#0284c7', skyBot: '#bae6fd', fog: '#bae6fd', ground: '#4d7c0f', trail: '#92400e', sun: '#fffbeb', sunInt: 2.3 },
-    durbar_street: { skyTop: '#1e1b4b', skyBot: '#f59e0b', fog: '#451a03', ground: '#57534e', trail: '#78716c', sun: '#fde68a', sunInt: 2.2 },
+    mountain_pass: { skyTop: '#1e3a8a', skyBot: '#93c5fd', fog: '#bae6fd', ground: '#3f6212', trail: '#a16207', sun: '#fff4d6', sunInt: 2.35 },
+    hill_village: { skyTop: '#0369a1', skyBot: '#bae6fd', fog: '#cbd5e1', ground: '#4d7c0f', trail: '#92400e', sun: '#fffbeb', sunInt: 2.3 },
+    durbar_street: { skyTop: '#1e1b4b', skyBot: '#d97706', fog: '#451a03', ground: '#78350f', trail: '#57534e', sun: '#fde68a', sunInt: 2.25 },
     palace_museum: { skyTop: '#0f172a', skyBot: '#1e293b', fog: '#0f172a', ground: '#cbd5e1', trail: '#94a3b8', sun: '#ffffff', sunInt: 2.4 },
     night_runway: { skyTop: '#020617', skyBot: '#0f172a', fog: '#020617', ground: '#1e293b', trail: '#334155', sun: '#93c5fd', sunInt: 2.0 },
     stadium: { skyTop: '#0f172a', skyBot: '#1e3a8a', fog: '#0f172a', ground: '#15803d', trail: '#16a34a', sun: '#ffffff', sunInt: 2.4 },
-    dramatic_void: { skyTop: '#090d16', skyBot: '#1e1b4b', fog: '#090d16', ground: '#111827', trail: '#1f2937', sun: '#fff1dc', sunInt: 2.3 },
+    dramatic_void: { skyTop: '#090d16', skyBot: '#1e1b4b', fog: '#090d16', ground: '#111827', trail: '#1f2937', sun: '#fff1dc', sunInt: 2.35 },
   };
   const cfg = worldThemes[kind] || worldThemes.mountain_pass;
   scene.background = new THREE.Color(palette.fog_color && kind === 'dramatic_void' ? palette.fog_color : cfg.skyBot);
-  scene.fog = new THREE.FogExp2(cfg.fog, kind === 'dramatic_void' ? 0.032 : 0.016);
+  scene.fog = new THREE.FogExp2(cfg.fog, kind === 'dramatic_void' ? 0.030 : 0.015);
 
   const skyCv = document.createElement('canvas');
   skyCv.width = 4;
@@ -894,7 +984,7 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   );
   worldGroup.add(skyDome);
 
-  const hemi = new THREE.HemisphereLight('#fff7ed', '#1e293b', 1.08);
+  const hemi = new THREE.HemisphereLight('#fff7ed', '#1e293b', 1.10);
   worldGroup.add(hemi);
 
   const sun = new THREE.DirectionalLight(cfg.sun, cfg.sunInt);
@@ -914,48 +1004,68 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   rim.position.set(-4.5, 4.0, -6.5);
   worldGroup.add(rim);
 
-  const groundMat = mat(cfg.ground, kind === 'durbar_street' ? 'cobble' : kind === 'palace_museum' ? 'stone' : 'grass');
+  const groundKind = kind === 'durbar_street' ? 'brick' : kind === 'palace_museum' ? 'marble' : 'grass';
+  const groundMat = mat(cfg.ground, groundKind);
   const ground = new THREE.Mesh(new THREE.CircleGeometry(36, 48), groundMat);
   ground.rotation.x = -Math.PI / 2;
   ground.receiveShadow = true;
   worldGroup.add(ground);
 
-  const animatedItems = [];
+  const animatedClouds = [];
+  const animatedFlags = [];
+  const motes = [];
 
   if (kind === 'mountain_pass' || kind === 'hill_village') {
-    const trail = new THREE.Mesh(new THREE.BoxGeometry(3.3, 0.01, 28), mat(cfg.trail, 'dirt'));
+    const trail = new THREE.Mesh(new THREE.BoxGeometry(3.4, 0.01, 28), mat(cfg.trail, 'dirt'));
     trail.position.set(0, 0.005, 0);
     trail.receiveShadow = true;
     worldGroup.add(trail);
 
-    const rockMat = mat('#475569', 'stone');
-    const snowMat = mat('#f8fafc', 'snow');
-    for (let i = -3; i <= 3; i++) {
-      const h = 7.5 + (Math.abs(i) % 3) * 2.6;
-      const peak = new THREE.Mesh(new THREE.ConeGeometry(4.4, h, 5), rockMat);
-      peak.position.set(i * 4.5, h * 0.42, -19 - (Math.abs(i) % 2) * 3.5);
-      const cap = new THREE.Mesh(new THREE.ConeGeometry(1.9, h * 0.36, 5), snowMat);
-      cap.position.set(i * 4.5, h * 0.74, peak.position.z);
-      worldGroup.add(peak, cap);
+    // Stone trail curbs outside action zone.
+    const curbMat = mat('#64748b', 'stone');
+    for (const sx of [-1.82, 1.82]) {
+      for (let bz = -10; bz <= 10; bz += 2.2) {
+        const curb = new THREE.Mesh(new THREE.DodecahedronGeometry(0.18, 0), curbMat);
+        curb.scale.set(1.1, 0.55, 1.4);
+        curb.position.set(sx + Math.sin(bz * 1.7) * 0.06, 0.06, bz);
+        worldGroup.add(curb);
+      }
     }
 
-    // Keep trees and rocks cleanly outside foreground action lanes (|x| >= 3.4).
-    for (const [tx, tz, sc] of [[-3.8, -4.5, 0.95], [3.8, -5.2, 1.05], [-4.2, -9.5, 1.2], [4.2, -10.2, 1.15]]) {
+    // Two layered sculpted vertex-colored Himalayan ranges (replaces flat triangles/cones!).
+    worldGroup.add(_makeMountainRange(86, 18, 12.5, -24, 0.48, '#334155', '#f8fafc', 1.4));
+    worldGroup.add(_makeMountainRange(68, 13, 6.8, -15.5, 0.72, '#365314', '#94a3b8', 2.9));
+
+    // Distant solar disc + prayer flag line cleanly framing sky overhead.
+    const sunHalo = new THREE.Mesh(
+      new THREE.CircleGeometry(2.6, 24),
+      new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0.45, fog: false })
+    );
+    sunHalo.position.set(6.5, 13.5, -34);
+    worldGroup.add(sunHalo);
+
+    const pf = _makePrayerFlags(-3.6, -4.8, 3.6, -4.8, 3.85);
+    worldGroup.add(pf.group);
+    animatedFlags.push(...pf.flags);
+
+    for (const [tx, tz, sc] of [
+      [-3.8, -4.5, 0.95], [3.8, -5.2, 1.05], [-4.5, -8.8, 1.25], [4.5, -9.5, 1.20], [-3.9, 1.5, 0.90], [3.9, 1.8, 0.95],
+    ]) {
       const tree = makeProp('pine_tree');
       tree.position.set(tx, 0, tz);
       tree.scale.setScalar(sc);
       worldGroup.add(tree);
     }
 
-    for (let c = 0; c < 4; c++) {
+    for (let c = 0; c < 5; c++) {
       const cloud = makeProp('cloud');
-      cloud.position.set(-8 + c * 5.2, 6.4 + (c % 2) * 1.1, -14 - c * 1.5);
-      cloud.scale.setScalar(1.3);
+      cloud.position.set(-9 + c * 4.5, 6.8 + (c % 2) * 1.2, -14 - c * 1.4);
+      cloud.scale.setScalar(1.35);
       worldGroup.add(cloud);
-      animatedItems.push({ obj: cloud, baseX: cloud.position.x, speed: 0.25 + c * 0.05 });
+      animatedClouds.push({ obj: cloud, baseX: cloud.position.x, speed: 0.22 + c * 0.05 });
     }
   } else if (kind === 'durbar_street') {
-    const road = new THREE.Mesh(new THREE.BoxGeometry(3.6, 0.01, 26), mat('#64748b', 'cobble'));
+    const road = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.01, 28), mat('#64748b', 'cobble'));
     road.position.y = 0.005;
     road.receiveShadow = true;
     worldGroup.add(road);
@@ -964,18 +1074,24 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
     palace.position.set(0, 0, -11.0);
     worldGroup.add(palace);
 
-    const templeL = makeProp('pagoda_temple');
-    templeL.position.set(-4.6, 0, -6.5);
-    templeL.scale.setScalar(0.85);
-    const lampR = makeProp('street_lamp');
-    lampR.position.set(3.2, 0, -3.5);
-    const lampL = makeProp('street_lamp');
-    lampL.position.set(-3.2, 0, -3.5);
-    worldGroup.add(templeL, lampR, lampL);
+    for (const [tx, tz, sc] of [[-4.6, -6.5, 0.85], [4.8, -7.2, 0.78]]) {
+      const temple = makeProp('pagoda_temple');
+      temple.position.set(tx, 0, tz);
+      temple.scale.setScalar(sc);
+      worldGroup.add(temple);
+    }
+    for (const [lx, lz] of [[-3.2, -3.5], [3.2, -3.5], [-3.2, 2.5], [3.2, 2.5]]) {
+      const lamp = makeProp('street_lamp');
+      lamp.position.set(lx, 0, lz);
+      worldGroup.add(lamp);
+    }
   } else if (kind === 'palace_museum') {
     const backWall = new THREE.Mesh(new THREE.BoxGeometry(16, 7.5, 0.4), mat('#1e293b', 'stone'));
     backWall.position.set(0, 3.75, -8.5);
     worldGroup.add(backWall);
+    const carpet = new THREE.Mesh(new THREE.BoxGeometry(2.6, 0.015, 16), mat('#991b1b', 'clay'));
+    carpet.position.set(0, 0.008, 0);
+    worldGroup.add(carpet);
     const ped = makeProp('pedestal');
     worldGroup.add(ped);
     for (const sx of [-3.6, 3.6]) {
@@ -985,7 +1101,12 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
     }
     const spot = new THREE.SpotLight('#fffbeb', 4.5, 16, Math.PI / 5, 0.45);
     spot.position.set(0, 6.5, 1.5);
-    worldGroup.add(spot);
+    const cone = new THREE.Mesh(
+      new THREE.ConeGeometry(2.3, 6.5, 24, 1, true),
+      new THREE.MeshBasicMaterial({ color: '#fef08a', transparent: true, opacity: 0.08, side: THREE.DoubleSide, depthWrite: false })
+    );
+    cone.position.set(0, 3.4, 0);
+    worldGroup.add(spot, cone);
   } else if (kind === 'night_runway') {
     const runway = new THREE.Mesh(new THREE.BoxGeometry(4.4, 0.01, 30), mat('#334155', 'asphalt'));
     runway.position.y = 0.005;
@@ -1006,14 +1127,43 @@ function makeWorld(kind = 'mountain_pass', scene, palette = {}) {
   } else {
     const ring = new THREE.Mesh(new THREE.TorusGeometry(3.2, 0.06, 12, 48), mat(palette.accent_primary || '#fbbf24', 'emissive'));
     ring.position.set(0, 2.2, -5.8);
-    worldGroup.add(ring);
+    const outerRing = new THREE.Mesh(new THREE.TorusGeometry(4.2, 0.035, 10, 48), mat(palette.accent_secondary || '#38bdf8', 'emissive'));
+    outerRing.position.set(0, 2.2, -6.2);
+    worldGroup.add(ring, outerRing);
+  }
+
+  // Subtle floating dust/snow motes across all scenes.
+  const moteMat = new THREE.MeshBasicMaterial({
+    color: kind === 'mountain_pass' ? '#f8fafc' : '#fde68a',
+    transparent: true,
+    opacity: 0.55,
+  });
+  for (let i = 0; i < 14; i++) {
+    const m = new THREE.Mesh(new THREE.SphereGeometry(0.032, 6, 6), moteMat);
+    const bx = ((i * 73) % 100) / 100 * 5.0 - 2.5;
+    const by = ((i * 41) % 100) / 100 * 3.0 + 0.6;
+    const bz = -3.5 + ((i * 29) % 100) / 100 * 5.0;
+    m.position.set(bx, by, bz);
+    worldGroup.add(m);
+    motes.push({ obj: m, bx, by, bz, speed: 0.6 + (i % 4) * 0.2 });
   }
 
   return {
     group: worldGroup,
     update(t) {
-      for (const item of animatedItems) {
-        item.obj.position.x = item.baseX + Math.sin(t * item.speed) * 0.8;
+      for (const item of animatedClouds) {
+        item.obj.position.x = item.baseX + Math.sin(t * item.speed) * 0.85;
+      }
+      for (const fl of animatedFlags) {
+        fl.mesh.rotation.x = Math.sin(t * 6.5 + fl.phase) * 0.28;
+        fl.mesh.rotation.y = Math.cos(t * 4.2 + fl.phase) * 0.16;
+      }
+      for (const [i, mt] of motes.entries()) {
+        mt.obj.position.set(
+          mt.bx + Math.sin(t * mt.speed + i) * 0.18,
+          mt.by + Math.cos(t * mt.speed * 0.8 + i) * 0.15,
+          mt.bz
+        );
       }
     },
   };

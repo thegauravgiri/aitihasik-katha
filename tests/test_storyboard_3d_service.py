@@ -110,6 +110,7 @@ def test_build_and_verify_3d_storyboard_plans_probes_and_applies_vision_patch(mo
     assert cfg["scenes"][1]["archetype"] == "porter_carry_convoy"
     assert (tmp_path / "output" / "storyboard_preview.png").exists()
     assert (tmp_path / "output" / "storyboard_3d.json").exists()
+    assert (tmp_path / "output" / "vision_qa_log.json").exists()
     assert probe_calls[1] == [(0, "vehicle_drive", "low_push")]
 
 
