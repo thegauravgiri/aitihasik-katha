@@ -34,9 +34,16 @@ class Settings(BaseSettings):
     # Per-request limit for Gemini API calls; a video clip normally takes 30-60s.
     GENAI_REQUEST_TIMEOUT_SECONDS: int = 300
     # How each scene is shown: "image" (still frame with a slow camera move - cheapest, no
-    # video model calls), "video" (every scene animated by VIDEO_MODEL), or "mixed" (the shot
-    # planner picks per scene; the opening hook is always video).
+    # video model calls), "video" (every scene animated by VIDEO_MODEL), "mixed" (the shot
+    # planner picks per scene; the opening hook is always video), or "3d" (local HTML/Three.js 3D studio).
     CLIP_MODE: str = "mixed"
+    # Storytelling format: "narrative" (single narrator), "banter" (2 friends reacting/discussing),
+    # or "dialogue" (in-scene historical characters speaking to each other).
+    STORY_FORMAT: str = "narrative"
+    # Local HTML/Three.js 3D studio render dimensions and framerate (used when CLIP_MODE="3d").
+    RENDER_3D_FPS: int = 30
+    RENDER_3D_WIDTH: int = 720
+    RENDER_3D_HEIGHT: int = 1280
     # Research the story's subject on the web (Google Search grounding) in addition to the archive.
     USE_WEB_RESEARCH: bool = True
     # Have the chat model check each draft against the topic and the research (and rewrite it)

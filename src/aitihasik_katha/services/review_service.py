@@ -107,24 +107,72 @@ def _strings(value) -> list[str]:
     return [str(v).strip() for v in value if str(v).strip()] if isinstance(value, list) else []
 
 
-@retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
-def review_story(
-    topic: str | None,
-    story: str,
-    research_brief: str,
-    language: str = "ne",
-    additional_prompt: str | None = None,
-) -> Review:
-    audience_desc = _audience_description(language)
-    prompt = REVIEW_PROMPT.format(
-        topic=topic or "(none)",
-        user_direction=(additional_prompt or "").strip() or "(none)",
-        research=research_brief or "(none)",
-        story=story,
-        language=language,
-        audience_desc=audience_desc,
-    )
-    data = ask_json(prompt)
+DIALOGUE_REVIEW_PROMPT = """You are the Chief Viral Content Strategist and Guardrailing Evaluator for dialogue-driven, multi-character short-form history videos about Nepal (Instagram Reels, TikTok, YouTube Shorts).
+Your sole job is to review the conversational script with extreme rigor and demand changes until the dialogue feels completely natural, hilarious/shocking, snappy, and certified too damn good to skip.
+
+Target Language: {language}
+Target Audience: {audience_desc}
+
+Topic: {topic}
+
+Additional user direction (highest priority; follow strictly if provided):
+{user_direction}
+
+Research brief:
+{research}
+
+Dialogue JSON:
+{dialogue}
+
+Return ONLY a JSON object with this exact shape:
+{{
+  "answers_topic": true or false,
+  "audience_perspective_fault": "...",
+  "weak_hook": true or false,
+  "hook_issue": "...",
+  "too_educational": true or false,
+  "boring_or_lecture_parts": ["..."],
+  "cringe_or_preachy_parts": ["..."],
+  "unsupported_claims": ["..."],
+  "confusing_parts": ["..."],
+  "missing_cta": true or false,
+  "virality_score": 8.5,
+  "is_too_damn_good": true or false,
+  "actionable_rewrite_notes": ["..."]
+}}
+
+EVALUATION CRITERIA & DIALOGUE GUARDRAILS:
+
+1. AUDIENCE PERSPECTIVE GUARDRAIL (CRITICAL):
+   - Local Nepalis in Nepal and Nepali diaspora; speak from an INSIDER shared reality.
+   - FATAL FLAW: Speaking like a tourist visiting Nepal ("नेपाल छिर्दा", "When you visit Nepal"). Flag in "audience_perspective_fault". Otherwise "".
+
+2. HOOK SCROLL-STOPPER (Turn 1, under 2.5 seconds):
+   - "weak_hook": true if Turn 1 does not immediately grab attention with shock, conflict, interruption, or relatable contrast.
+
+3. REAL CONVERSATION VS. TWO ROBOTS LECTURING (CRITICAL):
+   - "too_educational": true if speakers take turns reciting Wikipedia trivia or textbook paragraphs.
+   - Flag any turn over 15 words or any dry exposition dump in "boring_or_lecture_parts".
+   - Flag lack of real banter/contrast (reactions, skepticism, interruptions like "पख पख, साँच्चै?!", gasps, emotional pushes) in "actionable_rewrite_notes" and set "is_too_damn_good": false.
+
+4. ZERO CRINGE / ROBOTIC POLITENESS:
+   - Quote fake-polite greetings ("नमस्ते साथी, आज म तिमीलाई भन्छु...") or preachy lines in "cringe_or_preachy_parts".
+
+5. TRUTH & CLARITY:
+   - "answers_topic": true only if the conversation actually resolves the topic.
+   - "unsupported_claims": specific historical names, dates, numbers, or claims not backed by the research brief.
+   - "confusing_parts": turns that don't flow logically in spoken conversation.
+
+6. SPOKEN CTA & VIRALITY:
+   - "missing_cta": true if the final turn lacks a natural spoken debate hook, share prompt, or follow trigger.
+   - "virality_score": 1.0–10.0; "is_too_damn_good" true ONLY IF score >= 8.5 and zero flaws above.
+
+7. USER DIRECTION COMPLIANCE (WHEN PROVIDED):
+   - If "Additional user direction" is provided (not "(none)"), speakers MUST obey that style/tone/setting. Do not penalize user-requested slang, meme pacing, or brainrot humor as cringe or confusing.
+"""
+
+
+def _parse_review_data(data: dict) -> Review:
     if not isinstance(data, dict):
         raise ValueError(f"Review has unexpected shape: {data!r}")
 
@@ -175,3 +223,46 @@ def review_story(
         is_too_damn_good=is_too_damn_good,
         actionable_rewrite_notes=actionable_rewrite_notes,
     )
+
+
+@retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
+def review_story(
+    topic: str | None,
+    story: str,
+    research_brief: str,
+    language: str = "ne",
+    additional_prompt: str | None = None,
+) -> Review:
+    audience_desc = _audience_description(language)
+    prompt = REVIEW_PROMPT.format(
+        topic=topic or "(none)",
+        user_direction=(additional_prompt or "").strip() or "(none)",
+        research=research_brief or "(none)",
+        story=story,
+        language=language,
+        audience_desc=audience_desc,
+    )
+    return _parse_review_data(ask_json(prompt))
+
+
+@retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
+def review_dialogue(
+    dialogue: dict | str,
+    topic: str | None,
+    research_brief: str,
+    language: str = "ne",
+    additional_prompt: str | None = None,
+) -> Review:
+    import json
+
+    audience_desc = _audience_description(language)
+    dialogue_text = dialogue if isinstance(dialogue, str) else json.dumps(dialogue, ensure_ascii=False, indent=2)
+    prompt = DIALOGUE_REVIEW_PROMPT.format(
+        topic=topic or "(none)",
+        user_direction=(additional_prompt or "").strip() or "(none)",
+        research=research_brief or "(none)",
+        dialogue=dialogue_text,
+        language=language,
+        audience_desc=audience_desc,
+    )
+    return _parse_review_data(ask_json(prompt))

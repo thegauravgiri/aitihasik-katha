@@ -544,3 +544,72 @@ def test_pipeline_forwards_additional_prompt_and_music_and_cli_flags(wired_pipel
     saved = tmp_path / "prompt-run" / settings.OUTPUT_PATH / "user_prompt.txt"
     assert saved.read_text(encoding="utf-8") == "make a brain rot content"
 
+
+def test_pipeline_3d_dialogue_mode_skips_ai_image_and_video(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+    from aitihasik_katha.services.dialogue_service import DialogueScript, DialogueSpeaker, DialogueTurn
+
+    parser = build_parser()
+    args = parser.parse_args(["run", "--mode", "3d", "--format", "banter"])
+    assert args.mode == "3d"
+    assert args.format == "banter"
+
+    tmp_path, calls = wired_pipeline
+    monkeypatch.setattr(settings, "CLIP_MODE", "3d")
+    monkeypatch.setattr(settings, "AUTO_PUBLISH", False)
+
+    script = DialogueScript(
+        topic="Bikram Sambat",
+        story_format="banter",
+        language="ne",
+        setting_hint="chiya_pasal",
+        speakers=[
+            DialogueSpeaker(id="a", name="Aarav", role="Host", caption_color="#FFFFFF"),
+            DialogueSpeaker(id="b", name="Kiran", role="Friend", caption_color="#FFD166"),
+        ],
+        turns=[
+            DialogueTurn(speaker_id="a", text="हामी ५७ वर्ष अगाडि छौँ।", card_title="२०८३ B.S."),
+            DialogueTurn(speaker_id="b", text="साँच्चै हो र?", interrupt=True),
+        ],
+    )
+
+    monkeypatch.setattr(pipeline, "write_dialogue", lambda **kwargs: script)
+
+    def _fake_dialogue_audio(turns, speakers, audio_dir, output_path, language=None, additional_prompt=None):
+        calls.append(("dialogue_audio", len(turns)))
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write("fake-dialogue-audio")
+        return output_path, [
+            {"index": 0, "speaker_id": "a", "speaker_name": "Aarav", "caption_color": "#FFFFFF", "text": turns[0].text, "start": 0.0, "end": 1.5, "duration": 1.5, "audio_path": output_path},
+            {"index": 1, "speaker_id": "b", "speaker_name": "Kiran", "caption_color": "#FFD166", "text": turns[1].text, "start": 1.55, "end": 3.0, "duration": 1.45, "audio_path": output_path},
+        ]
+
+    monkeypatch.setattr(pipeline, "generate_dialogue_audio", _fake_dialogue_audio)
+    monkeypatch.setattr(pipeline, "extract_lipsync_tracks", lambda timings, total_duration, fps=30: {"fps": fps, "duration": total_duration, "num_frames": 90, "tracks": {}})
+    monkeypatch.setattr(pipeline, "resolve_3d_real_media", lambda turns, rp: {})
+    monkeypatch.setattr(pipeline, "build_3d_scene_blueprint", lambda *a, **kw: {"environment": "chiya_pasal", "characters": [], "turns": []})
+
+    def _fake_render_3d(cfg, lipsync, output_mp4, cover_frame_path=None):
+        calls.append(("render_3d", output_mp4))
+        with open(output_mp4, "w", encoding="utf-8") as f:
+            f.write("fake-3d-mp4")
+        if cover_frame_path:
+            with open(cover_frame_path, "w", encoding="utf-8") as f:
+                f.write("fake-3d-cover")
+        return output_mp4
+
+    monkeypatch.setattr(pipeline, "render_3d_video", _fake_render_3d)
+
+    res = pipeline.run_pipeline_v1(topic="Bikram Sambat", run_id="mode-3d-test", story_format="banter")
+    assert res is not None
+    kinds = [c[0] for c in calls]
+    assert "dialogue_audio" in kinds
+    assert "render_3d" in kinds
+    # Must NOT generate per-scene AI images or Veo/Omni clips in 3d mode
+    assert "frame" not in kinds
+    assert "clip" not in kinds
+    out_dir = tmp_path / "mode-3d-test" / settings.OUTPUT_PATH
+    for fname in ("dialogue.json", "turn_timings.json", "lipsync_3d.json", "scene_3d.json", "format.txt"):
+        assert (out_dir / fname).exists(), fname
+
+

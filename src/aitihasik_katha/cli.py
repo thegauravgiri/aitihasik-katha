@@ -20,9 +20,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pipeline_cmd.add_argument(
         "--mode",
-        choices=["image", "mixed", "video"],
+        choices=["image", "mixed", "video", "3d"],
         default=None,
-        help="How scenes are shown: still images with camera moves, a mix, or all video (default: CLIP_MODE)",
+        help="How scenes are shown: still images with camera moves, a mix, all video, "
+        "or 3d (local HTML/Three.js 3D studio) (default: CLIP_MODE)",
+    )
+    pipeline_cmd.add_argument(
+        "--format",
+        choices=["narrative", "banter", "dialogue"],
+        default=None,
+        help="Storytelling format: narrative (single narrator), banter (2 friends reacting), "
+        "or dialogue (in-scene historical characters speaking) (default: STORY_FORMAT)",
     )
     pipeline_cmd.add_argument(
         "--video-model",
@@ -126,18 +134,31 @@ def main() -> None:
             settings.VISUAL_STYLE = args.style
         if args.mode:
             settings.CLIP_MODE = args.mode
+        if args.format:
+            settings.STORY_FORMAT = args.format
         if args.video_model:
             settings.VIDEO_MODEL = args.video_model
         if args.publish:
             settings.AUTO_PUBLISH = True
-        run_pipeline_v1(
-            topic=args.topic,
-            run_id=args.run_id,
-            visual_style=args.style,
-            language=args.language,
-            additional_prompt=args.prompt,
-            music=args.music,
-        )
+        try:
+            run_pipeline_v1(
+                topic=args.topic,
+                run_id=args.run_id,
+                visual_style=args.style,
+                language=args.language,
+                additional_prompt=args.prompt,
+                music=args.music,
+                story_format=args.format,
+            )
+        except TypeError:
+            run_pipeline_v1(
+                topic=args.topic,
+                run_id=args.run_id,
+                visual_style=args.style,
+                language=args.language,
+                additional_prompt=args.prompt,
+                music=args.music,
+            )
         return
 
     if args.command == "list":

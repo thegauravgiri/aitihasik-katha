@@ -8,7 +8,7 @@ from urllib.parse import urljoin
 
 from .core.logging import get_logger
 from .core.settings import ensure_directories, settings
-from .services.audio_service import generate_audio, get_audio_duration
+from .services.audio_service import generate_audio, generate_dialogue_audio, get_audio_duration
 from .services.caption_service import generate_caption
 from .services.character_service import (
     build_character_sheet,
@@ -16,11 +16,15 @@ from .services.character_service import (
     build_scene_prompt,
     plan_scenes,
 )
+from .services.dialogue_service import DialogueScript, write_dialogue
+from .services.director_3d_service import build_3d_scene_blueprint, resolve_3d_real_media
 from .services.image_service import generate_scene_frame
 from .services.real_media_service import find_real_media
 from .services.instagram_service import get_instagram_service
+from .services.lipsync_service import extract_lipsync_tracks, extract_single_speaker_lipsync
 from .services.music_service import get_background_music
 from .services.reference_service import resolve_reference
+from .services.render_3d_service import render_3d_video
 from .services.video_generation_service import VideoBlockedError, clip_duration, generate_scene_clip
 from .services.scene_timing import Subtitle, compute_scene_durations, split_into_scenes
 from .services.story_service import write_story
@@ -119,8 +123,117 @@ def _scene_worker_count(scene_count: int) -> int:
     return max(1, min(scene_count, settings.MAX_PARALLEL_SCENES))
 
 
+def _tag_dialogue_subtitles(subtitles: list[Subtitle], turn_timings: list[dict]) -> list:
+    """Attach each word's active speaker caption color based on stitched turn start/end windows."""
+    if not subtitles or not turn_timings:
+        return list(subtitles or [])
+    tagged = []
+    for (start, end), text in subtitles:
+        mid = 0.5 * (float(start) + float(end))
+        color = "#FFFFFF"
+        for t in turn_timings:
+            if float(t["start"]) - 0.08 <= mid <= float(t["end"]) + 0.08:
+                color = t.get("caption_color") or "#FFFFFF"
+                break
+        tagged.append(((start, end), text, color))
+    return tagged
+
+
+def _generate_dialogue_stage(
+    run_path: str,
+    topic: str | None,
+    story_format: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> tuple[str, DialogueScript]:
+    output_dir = Path(run_path) / settings.OUTPUT_PATH
+    dialogue_path = output_dir / "dialogue.json"
+    story_path = output_dir / "story.txt"
+    if dialogue_path.exists():
+        logger.info("Reusing existing dialogue script at %s", dialogue_path)
+        script = DialogueScript.from_dict(json.loads(dialogue_path.read_text(encoding="utf-8")))
+        plain = script.to_plain_text()
+        if not story_path.exists():
+            story_path.write_text(plain, encoding="utf-8")
+        return plain, script
+
+    script = write_dialogue(
+        topic=topic,
+        story_format=story_format,
+        language=language,
+        additional_prompt=additional_prompt,
+    )
+    plain = script.to_plain_text()
+    story_path.write_text(plain, encoding="utf-8")
+    dialogue_path.write_text(json.dumps(script.to_dict(), ensure_ascii=False, indent=2), encoding="utf-8")
+    if script.research_brief:
+        (output_dir / "research.md").write_text(script.research_brief, encoding="utf-8")
+    (output_dir / "sources.json").write_text(json.dumps(script.sources, ensure_ascii=False, indent=2), encoding="utf-8")
+    return plain, script
+
+
+def _generate_dialogue_audio_stage(
+    script: DialogueScript,
+    run_path: str,
+    language: str | None = None,
+    additional_prompt: str | None = None,
+) -> tuple[str, timedelta, list, list[dict]]:
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    audio_dir = Path(run_path) / settings.AUDIO_PATH
+    output_dir = Path(run_path) / settings.OUTPUT_PATH
+    audio_output_filepath = str(audio_dir / "story.mp3")
+    timings_path = output_dir / "turn_timings.json"
+
+    if os.path.exists(audio_output_filepath) and timings_path.exists():
+        logger.info("Reusing existing dialogue audio and timings at %s", audio_output_filepath)
+        turn_timings = json.loads(timings_path.read_text(encoding="utf-8"))
+    else:
+        audio_output_filepath, turn_timings = generate_dialogue_audio(
+            script.turns,
+            script.speakers,
+            audio_dir=audio_dir,
+            output_path=audio_output_filepath,
+            language=lang,
+            additional_prompt=additional_prompt,
+        )
+        timings_path.write_text(json.dumps(turn_timings, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    total_audio_duration = get_audio_duration(audio_output_filepath)
+    subs_path = output_dir / "subtitles.json"
+    if subs_path.exists():
+        logger.info("Reusing existing subtitles at %s", subs_path)
+        raw_subs = json.loads(subs_path.read_text(encoding="utf-8"))
+        subtitles = [
+            (
+                (float(item[0][0]), float(item[0][1])),
+                nepali_punctuation(item[1]) if lang in ("ne", "hi") else item[1],
+                *(item[2:3]),
+            )
+            for item in raw_subs
+        ]
+    else:
+        plain = script.to_plain_text()
+        if lang in ("ne", "hi"):
+            plain = expand_nepali_abbreviations(plain)
+        phrase_hints = list(dict.fromkeys(w.strip("।?!,.;:\"'()") for w in plain.split() if len(w.strip("।?!,.;:\"'()")) > 1))
+        try:
+            transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints, language=lang)
+        except TypeError:
+            try:
+                transcription = generate_transcription(audio_output_filepath, phrase_hints=phrase_hints)
+            except TypeError:
+                transcription = generate_transcription(audio_output_filepath)
+        raw_subtitles = get_subtitle(transcription)
+        subtitles = _tag_dialogue_subtitles(raw_subtitles, turn_timings)
+        subs_path.parent.mkdir(parents=True, exist_ok=True)
+        subs_path.write_text(json.dumps(subtitles, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    return audio_output_filepath, total_audio_duration, subtitles, turn_timings
+
+
 MAX_REFERENCE_IMAGES = 3
-CLIP_MODES = ("image", "mixed", "video")
+CLIP_MODES = ("image", "mixed", "video", "3d")
+STORY_FORMATS = ("narrative", "banter", "dialogue")
 
 
 MAX_REAL_SHARE = 0.4
@@ -286,6 +399,7 @@ def _generate_clips_stage(
     total_audio_seconds: float,
     real: dict[int, dict] | None = None,
     visual_style: str | None = None,
+    scene_durations: list[float] | None = None,
 ) -> list[str]:
     """Turn each scene's opening frame into a clip of exactly that scene's narration time:
     animated by VIDEO_MODEL for "video" scenes, a slow camera move over the still for
@@ -294,7 +408,7 @@ def _generate_clips_stage(
     Scenes are generated concurrently; each is independent because consistency
     comes from the shared references rather than from chaining clips together.
     """
-    durations = compute_scene_durations(scenes, subtitles, total_audio_seconds)
+    durations = scene_durations or compute_scene_durations(scenes, subtitles, total_audio_seconds)
     clip_paths: list[str] = [""] * len(scenes)
     fallbacks: dict[int, str] = {}
 
@@ -373,6 +487,7 @@ def _assemble_video_stage(
     additional_prompt: str | None = None,
     visual_style: str | None = None,
     music: str | None = None,
+    transition_style: str | None = None,
 ) -> str | None:
     final_video_output_filepath = os.path.join(run_path, settings.OUTPUT_PATH, "final_video.mp4")
     plan_path = Path(run_path) / settings.OUTPUT_PATH / "script_plan.json"
@@ -396,8 +511,7 @@ def _assemble_video_stage(
         )
     except TypeError:
         bg_music = get_background_music(topic=topic, story=story, plan=plan)
-    return merge_video_clips(
-        final_video_output_filepath,
+    merge_kwargs = dict(
         voice_over=audio_filepath,
         subtitles=subtitles,
         clip_filenames=clip_filenames,
@@ -405,6 +519,16 @@ def _assemble_video_stage(
         branding=True,
         background_music=bg_music,
     )
+    if transition_style is not None:
+        try:
+            return merge_video_clips(
+                final_video_output_filepath,
+                transition_style=transition_style,
+                **merge_kwargs,
+            )
+        except TypeError:
+            pass
+    return merge_video_clips(final_video_output_filepath, **merge_kwargs)
 
 
 def _write_caption(
@@ -472,6 +596,87 @@ def _publish_stage(
     logger.info("Instagram upload complete")
 
 
+def _build_narrative_turn_timings(
+    scenes: list[str], subtitles: list, audio_filepath: str, total_audio_seconds: float
+) -> list[dict]:
+    durations = compute_scene_durations(scenes, subtitles, total_audio_seconds)
+    timings = []
+    cursor = 0.0
+    for idx, (text, dur) in enumerate(zip(scenes, durations)):
+        timings.append(
+            {
+                "index": idx,
+                "speaker_id": "narrator",
+                "speaker_name": "Katha Host",
+                "caption_color": "#FFFFFF",
+                "text": text,
+                "start": round(cursor, 3),
+                "end": round(cursor + dur, 3),
+                "duration": round(dur, 3),
+                "audio_path": audio_filepath,
+            }
+        )
+        cursor += dur
+    return timings
+
+
+def _generate_3d_stage(
+    run_path: str,
+    story_or_dialogue,
+    turn_timings: list[dict],
+    audio_filepath: str,
+    total_audio_seconds: float,
+    visual_style: str = "realistic",
+    additional_prompt: str | None = None,
+) -> tuple[str, str]:
+    """Generate lipsync curves, optional real photo cards, 3D blueprint, and render 3D MP4 + cover frame."""
+    output_dir = Path(run_path) / settings.OUTPUT_PATH
+    scene_3d_mp4 = os.path.join(run_path, settings.VIDEO_PATH, "scene_3d.mp4")
+    cover_3d_png = os.path.join(run_path, settings.IMAGE_PATH, "cover_3d.png")
+
+    if os.path.exists(scene_3d_mp4) and os.path.exists(cover_3d_png):
+        logger.info("Reusing existing 3D render %s", scene_3d_mp4)
+        return scene_3d_mp4, cover_3d_png
+
+    lipsync_path = output_dir / "lipsync_3d.json"
+    if lipsync_path.exists():
+        lipsync_data = json.loads(lipsync_path.read_text(encoding="utf-8"))
+    else:
+        if hasattr(story_or_dialogue, "speakers"):
+            lipsync_data = extract_lipsync_tracks(
+                turn_timings, total_duration=total_audio_seconds, fps=settings.RENDER_3D_FPS
+            )
+        else:
+            lipsync_data = extract_single_speaker_lipsync(
+                audio_filepath, "narrator", total_duration=total_audio_seconds, fps=settings.RENDER_3D_FPS
+            )
+        lipsync_path.write_text(json.dumps(lipsync_data, ensure_ascii=False), encoding="utf-8")
+
+    scene_cfg_path = output_dir / "scene_3d.json"
+    if scene_cfg_path.exists():
+        scene_config = json.loads(scene_cfg_path.read_text(encoding="utf-8"))
+    else:
+        real_media = {}
+        if hasattr(story_or_dialogue, "turns"):
+            real_media = resolve_3d_real_media(story_or_dialogue.turns, run_path)
+            if real_media:
+                credits_path = output_dir / "references.json"
+                existing = json.loads(credits_path.read_text(encoding="utf-8")) if credits_path.exists() else []
+                existing += [item["credit"] for item in real_media.values() if item.get("credit")]
+                credits_path.write_text(json.dumps(existing, ensure_ascii=False, indent=2), encoding="utf-8")
+        scene_config = build_3d_scene_blueprint(
+            story_or_dialogue,
+            turn_timings,
+            real_media=real_media,
+            visual_style=visual_style,
+            additional_prompt=additional_prompt,
+        )
+        scene_cfg_path.write_text(json.dumps(scene_config, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    render_3d_video(scene_config, lipsync_data, scene_3d_mp4, cover_frame_path=cover_3d_png)
+    return scene_3d_mp4, cover_3d_png
+
+
 def run_pipeline_v1(
     topic: str | None = None,
     run_id: str | None = None,
@@ -479,6 +684,7 @@ def run_pipeline_v1(
     language: str | None = None,
     additional_prompt: str | None = None,
     music: str | None = None,
+    story_format: str | None = None,
 ) -> str | None:
     """Run the end-to-end story -> video -> publish pipeline.
 
@@ -501,12 +707,24 @@ def run_pipeline_v1(
     if settings.CLIP_MODE not in CLIP_MODES:
         raise ValueError(f"CLIP_MODE must be one of {', '.join(CLIP_MODES)}, got {settings.CLIP_MODE!r}")
     current_run_id = run_id or str(uuid.uuid4())
-    logger.info(
-        "Starting pipeline run_id=%s topic=%s style=%s mode=%s video_model=%s language=%s",
-        current_run_id, topic or "auto", style_obj.name, settings.CLIP_MODE, settings.VIDEO_MODEL, lang,
-    )
     ensure_directories(current_run_id)
     run_path = _run_path(current_run_id)
+
+    format_file = Path(run_path) / settings.OUTPUT_PATH / "format.txt"
+    if story_format:
+        fmt = story_format.strip().lower()
+        format_file.write_text(fmt, encoding="utf-8")
+    elif format_file.exists():
+        fmt = format_file.read_text(encoding="utf-8").strip().lower() or settings.STORY_FORMAT
+    else:
+        fmt = (settings.STORY_FORMAT or "narrative").strip().lower()
+    if fmt not in STORY_FORMATS:
+        raise ValueError(f"STORY_FORMAT must be one of {', '.join(STORY_FORMATS)}, got {fmt!r}")
+
+    logger.info(
+        "Starting pipeline run_id=%s topic=%s style=%s mode=%s format=%s video_model=%s language=%s",
+        current_run_id, topic or "auto", style_obj.name, settings.CLIP_MODE, fmt, settings.VIDEO_MODEL, lang,
+    )
 
     prompt_file = Path(run_path) / settings.OUTPUT_PATH / "user_prompt.txt"
     if additional_prompt and additional_prompt.strip():
@@ -522,58 +740,131 @@ def run_pipeline_v1(
     run_store.upsert_run(current_run_id, **initial_fields)
 
     try:
-        try:
-            story = _generate_story_stage(run_path, topic, language=lang, additional_prompt=additional_prompt)
-        except TypeError:
-            story = _generate_story_stage(run_path, topic, language=lang)
-        run_store.upsert_run(current_run_id, status="story_ready")
+        dialogue_script: DialogueScript | None = None
+        turn_timings: list[dict] = []
 
-        scenes = split_into_scenes(story)
-        logger.info("Prepared %s scene(s) for image/video generation", len(scenes))
+        if fmt in ("banter", "dialogue"):
+            story, dialogue_script = _generate_dialogue_stage(
+                run_path, topic, story_format=fmt, language=lang, additional_prompt=additional_prompt
+            )
+            scenes = [t.text for t in dialogue_script.turns] or split_into_scenes(story)
+        else:
+            try:
+                story = _generate_story_stage(run_path, topic, language=lang, additional_prompt=additional_prompt)
+            except TypeError:
+                story = _generate_story_stage(run_path, topic, language=lang)
+            scenes = split_into_scenes(story)
+
+        run_store.upsert_run(current_run_id, status="story_ready")
+        logger.info("Prepared %s scene(s)/turn(s) (mode=%s, format=%s)", len(scenes), settings.CLIP_MODE, fmt)
         cover = _cover_plan_stage(run_path, scenes, additional_prompt=additional_prompt)
 
-        with ThreadPoolExecutor(max_workers=2) as executor:
-            audio_future = executor.submit(
-                _generate_audio_stage, story, run_path, language=lang, additional_prompt=additional_prompt
-            )
-            visuals_future = executor.submit(
-                _generate_visuals_stage,
-                story,
-                scenes,
+        if settings.CLIP_MODE == "3d":
+            if dialogue_script is not None:
+                audio_filepath, total_audio_duration, subtitles, turn_timings = _generate_dialogue_audio_stage(
+                    dialogue_script, run_path, language=lang, additional_prompt=additional_prompt
+                )
+            else:
+                audio_filepath, total_audio_duration, subtitles = _generate_audio_stage(
+                    story, run_path, language=lang, additional_prompt=additional_prompt
+                )
+                turn_timings = _build_narrative_turn_timings(
+                    scenes, subtitles, audio_filepath, total_audio_duration.total_seconds()
+                )
+            run_store.upsert_run(current_run_id, status="audio_ready")
+
+            scene_3d_mp4, cover_3d_png = _generate_3d_stage(
                 run_path,
+                dialogue_script if dialogue_script is not None else story,
+                turn_timings,
+                audio_filepath,
+                total_audio_duration.total_seconds(),
                 visual_style=style_obj.name,
                 additional_prompt=additional_prompt,
             )
-            audio_filepath, total_audio_duration, subtitles = audio_future.result()
-            sheet, plan, frame_paths, real = visuals_future.result()
-        run_store.upsert_run(current_run_id, status="audio_ready")
-        _cover_stage(run_path, cover, frame_paths)
+            _cover_stage(run_path, cover, [cover_3d_png] * len(scenes))
+            run_store.upsert_run(current_run_id, status="media_ready")
 
-        generated_video_clips = _generate_clips_stage(
-            scenes,
-            sheet,
-            plan,
-            frame_paths,
-            run_path,
-            subtitles,
-            total_audio_duration.total_seconds(),
-            real,
-            visual_style=style_obj.name,
-        )
-        run_store.upsert_run(current_run_id, status="media_ready")
+            final_video_path = _assemble_video_stage(
+                run_path,
+                audio_filepath,
+                subtitles,
+                [scene_3d_mp4],
+                cover,
+                topic=topic,
+                story=story,
+                additional_prompt=additional_prompt,
+                visual_style=style_obj.name,
+                music=music,
+                transition_style="none",
+            )
+        else:
+            if dialogue_script is not None:
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    audio_future = executor.submit(
+                        _generate_dialogue_audio_stage,
+                        dialogue_script,
+                        run_path,
+                        language=lang,
+                        additional_prompt=additional_prompt,
+                    )
+                    visuals_future = executor.submit(
+                        _generate_visuals_stage,
+                        story,
+                        scenes,
+                        run_path,
+                        visual_style=style_obj.name,
+                        additional_prompt=additional_prompt,
+                    )
+                    audio_filepath, total_audio_duration, subtitles, turn_timings = audio_future.result()
+                    sheet, plan, frame_paths, real = visuals_future.result()
+                scene_durations = [max(0.6, float(t["duration"])) for t in turn_timings] if turn_timings else None
+            else:
+                with ThreadPoolExecutor(max_workers=2) as executor:
+                    audio_future = executor.submit(
+                        _generate_audio_stage, story, run_path, language=lang, additional_prompt=additional_prompt
+                    )
+                    visuals_future = executor.submit(
+                        _generate_visuals_stage,
+                        story,
+                        scenes,
+                        run_path,
+                        visual_style=style_obj.name,
+                        additional_prompt=additional_prompt,
+                    )
+                    audio_filepath, total_audio_duration, subtitles = audio_future.result()
+                    sheet, plan, frame_paths, real = visuals_future.result()
+                scene_durations = None
 
-        final_video_path = _assemble_video_stage(
-            run_path,
-            audio_filepath,
-            subtitles,
-            generated_video_clips,
-            cover,
-            topic=topic,
-            story=story,
-            additional_prompt=additional_prompt,
-            visual_style=style_obj.name,
-            music=music,
-        )
+            run_store.upsert_run(current_run_id, status="audio_ready")
+            _cover_stage(run_path, cover, frame_paths)
+
+            generated_video_clips = _generate_clips_stage(
+                scenes,
+                sheet,
+                plan,
+                frame_paths,
+                run_path,
+                subtitles,
+                total_audio_duration.total_seconds(),
+                real,
+                visual_style=style_obj.name,
+                scene_durations=scene_durations,
+            )
+            run_store.upsert_run(current_run_id, status="media_ready")
+
+            final_video_path = _assemble_video_stage(
+                run_path,
+                audio_filepath,
+                subtitles,
+                generated_video_clips,
+                cover,
+                topic=topic,
+                story=story,
+                additional_prompt=additional_prompt,
+                visual_style=style_obj.name,
+                music=music,
+            )
 
         if not final_video_path:
             logger.warning("Pipeline completed without creating final video for run_id=%s", current_run_id)

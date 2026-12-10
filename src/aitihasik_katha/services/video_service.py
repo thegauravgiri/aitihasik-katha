@@ -174,7 +174,14 @@ def fit_clip_to_duration(
     return output_path
 
 
-def _build_reels_caption_clip(text: str, start_time: float, end_time: float, video_w: int, video_h: int):
+def _build_reels_caption_clip(
+    text: str,
+    start_time: float,
+    end_time: float,
+    video_w: int,
+    video_h: int,
+    color: str = "#ffffff",
+):
     duration = max(0.1, float(end_time) - float(start_time))
     caption_text = format_text(nepali_punctuation(text)).upper()
     caption_font = str(Path("data/fonts/NotoSerifDevanagari-ExtraBold.ttf"))
@@ -198,9 +205,9 @@ def _build_reels_caption_clip(text: str, start_time: float, end_time: float, vid
         duration=duration,
     )
 
-    # Clean high-contrast documentary typography: crisp dark drop shadow + bold white text with sharp dark outline
+    # Clean high-contrast documentary typography: crisp dark drop shadow + bold speaker-colored text with sharp dark outline
     shadow = TextClip(**text_kwargs, color="black", stroke_color="black", stroke_width=6).with_opacity(0.40).with_position((3, 3))
-    main = TextClip(**text_kwargs, color="#ffffff", stroke_color="#0b1020", stroke_width=4)
+    main = TextClip(**text_kwargs, color=color or "#ffffff", stroke_color="#0b1020", stroke_width=4)
 
     def _bump_scale(t: float) -> float:
         pop_duration = 0.12
@@ -527,10 +534,17 @@ def merge_video_clips(
     overlays = [*transition_overlays]
     if subtitles:
         subtitle_items = file_to_subtitles(subtitles) if isinstance(subtitles, (str, os.PathLike)) else subtitles
-        overlays.extend([
-            _build_reels_caption_clip(nepali_punctuation(text), start, end, final_clip.w, final_clip.h)
-            for (start, end), text in subtitle_items
-        ])
+        for item in subtitle_items:
+            if len(item) >= 3:
+                (start, end), text, color = item[0], item[1], item[2]
+            else:
+                (start, end), text = item[0], item[1]
+                color = "#ffffff"
+            overlays.append(
+                _build_reels_caption_clip(
+                    nepali_punctuation(text), start, end, final_clip.w, final_clip.h, color=color
+                )
+            )
     should_show_hook = settings.SHOW_HOOK_TITLE if show_hook_title is None else show_hook_title
     if hook_title and hook_title.get("title") and should_show_hook:
         overlays.append(_build_hook_title_clip(hook_title["title"], hook_title.get("highlight"), final_clip.w, final_clip.h))

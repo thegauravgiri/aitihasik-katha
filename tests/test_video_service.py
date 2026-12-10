@@ -402,3 +402,17 @@ def test_mix_background_music_ducks_under_active_speech(tmp_path):
     finally:
         mixed.close()
         voice_clip.close()
+
+
+def test_build_reels_caption_clip_supports_custom_speaker_color():
+    from aitihasik_katha.services.video_service import _build_reels_caption_clip
+
+    caption = _build_reels_caption_clip("साँच्चै?", start_time=0.0, end_time=1.0, video_w=720, video_h=1280, color="#FFD166")
+    try:
+        frame = caption.get_frame(0.5)
+        # Non-empty RGBA/RGB mask where yellow tint (R > B) is present
+        assert frame.shape[:2] == (1280, 720)
+        assert int(frame[:, :, 0].max()) > 200
+        assert int(frame[:, :, 0].sum()) > int(frame[:, :, 2].sum())
+    finally:
+        caption.close()
