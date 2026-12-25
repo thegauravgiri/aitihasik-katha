@@ -42,9 +42,12 @@ def _fallback(scenes: list[str]) -> dict:
 
 
 @retry(exceptions=(Exception,), max_attempts=3, delay_seconds=5)
-def _ask_for_cover(scenes: list[str]) -> dict:
+def _ask_for_cover(scenes: list[str], additional_prompt: str | None = None) -> dict:
     numbered = "\n".join(f"{idx + 1}. {scene}" for idx, scene in enumerate(scenes))
-    data = ask_json(COVER_PROMPT.format(scenes=numbered))
+    prompt = COVER_PROMPT.format(scenes=numbered)
+    if additional_prompt and additional_prompt.strip():
+        prompt += f"\nAdditional user direction (match this tone/style strictly): {additional_prompt.strip()}\n"
+    data = ask_json(prompt)
     if not isinstance(data, dict):
         raise ValueError(f"Cover plan has unexpected shape: {data!r}")
     words = str(data.get("title") or "").split()[:MAX_TITLE_WORDS]
@@ -64,11 +67,11 @@ def _ask_for_cover(scenes: list[str]) -> dict:
     }
 
 
-def plan_cover(scenes: list[str]) -> dict:
+def plan_cover(scenes: list[str], additional_prompt: str | None = None) -> dict:
     """The cover's title, the word to colour and which scene's frame to use. A failure here
     falls back to the opening line over the first frame: a plain cover beats a failed run."""
     try:
-        return _ask_for_cover(scenes)
+        return _ask_for_cover(scenes, additional_prompt=additional_prompt)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Cover planning failed, using the opening line: %s", exc)
         return _fallback(scenes)

@@ -24,6 +24,9 @@ reward, so never pad: every extra 15 seconds must add new information the viewer
 
 Topic: {topic}
 
+Additional user direction (highest priority; follow strictly for tone, format, and angle):
+{user_direction}
+
 Source material:
 {material}
 
@@ -33,10 +36,13 @@ drop or fold in the rest. Use only what the source material supports: if it does
 question (for example an official declaration or a date), the through-line must say that plainly instead of
 pretending it does. A legend is told as a legend, in plain words like "people say".
 
-BEATS. 4 to 7 short English beats in order, each a single idea that follows from the last: the hook (the most
-surprising concrete fact, stated first), the context, the turns that raise the stakes with deeply researched
-details, the payoff that answers the question, and an organic closing beat that delivers a spoken call to
-action (a debate question, share trigger, or save/follow prompt) connecting back to the story.
+BEATS. 4 to 7 short English story beats in order, structured for dopamine-driven storytelling (NOT a dry timeline or classroom lecture):
+- Beat 1 (Viral Hook): Relatable modern contrast, unhinged historical shock, or crazy high-stakes premise that stops scrolling in 2s.
+- Beat 2 (The Audacious Setup): The daring plan, human tension, or impossible gamble (who was sweating, what was at stake).
+- Beat 3 (The Rising Action / The Bluff): How they executed it, the near-disasters, the intense suspense and audacity.
+- Beat 4 (The Twist / Shocking Climax): The turning point where things went wild or an unexpected consequence unfolded.
+- Beat 5 (The Payoff / Reality Check): The astonishing historical resolution and aftermath with concrete proof.
+- Beat 6 (Conversational Call-to-Action): An organic spoken debate dilemma, friend-tag trigger, or save/follow prompt.
 
 Return ONLY a JSON object with this shape:
 {{"seconds": 45, "reason": "one short sentence", "angle": "the question and its one-sentence answer",
@@ -84,9 +90,12 @@ class ScriptPlan:
 
 
 @retry(exceptions=(Exception,), max_attempts=2, delay_seconds=5)
-def _ask_for_plan(topic: str | None, material: str) -> ScriptPlan:
+def _ask_for_plan(
+    topic: str | None, material: str, additional_prompt: str | None = None
+) -> ScriptPlan:
     data = ask_json(PLAN_PROMPT.format(
         topic=topic or "(none: judge it from the source material)",
+        user_direction=(additional_prompt or "").strip() or "(none)",
         material=material or "(none)",
         low=MIN_SECONDS,
         high=MAX_SECONDS,
@@ -103,11 +112,16 @@ def _ask_for_plan(topic: str | None, material: str) -> ScriptPlan:
     )
 
 
-def plan_script(topic: str | None, research_brief: str, archive: str = "") -> ScriptPlan:
+def plan_script(
+    topic: str | None,
+    research_brief: str,
+    archive: str = "",
+    additional_prompt: str | None = None,
+) -> ScriptPlan:
     """How long the video should be for this topic. A planning failure falls back to the default
     length: a typical video beats a failed run."""
     try:
-        return _ask_for_plan(topic, research_brief or archive[:3000])
+        return _ask_for_plan(topic, research_brief or archive[:3000], additional_prompt=additional_prompt)
     except Exception as exc:  # noqa: BLE001
         logger.warning("Script planning failed, using %ss: %s", DEFAULT_SECONDS, exc)
         return ScriptPlan(DEFAULT_SECONDS, "default length (planning failed)")

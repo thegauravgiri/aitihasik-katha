@@ -28,6 +28,7 @@ def test_default_style_is_realistic():
         "graphic_novel",
         "claymation",
         "vintage_documentary",
+        "3d_explainer",
     ],
 )
 def test_all_defined_styles_have_complete_prompt_guidance(name):
@@ -65,6 +66,7 @@ def test_list_and_names_contain_expected_styles():
     assert "graphic_novel" in names
     assert "claymation" in names
     assert "vintage_documentary" in names
+    assert "3d_explainer" in names
 
     styles = list_styles()
     assert len(styles) == len(names)

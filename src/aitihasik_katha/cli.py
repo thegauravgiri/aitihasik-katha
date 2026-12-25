@@ -20,9 +20,17 @@ def build_parser() -> argparse.ArgumentParser:
     )
     pipeline_cmd.add_argument(
         "--mode",
-        choices=["image", "mixed", "video"],
+        choices=["image", "mixed", "video", "3d"],
         default=None,
-        help="How scenes are shown: still images with camera moves, a mix, or all video (default: CLIP_MODE)",
+        help="How scenes are shown: still images with camera moves, a mix, all video, "
+        "or 3d (local HTML/Three.js 3D studio) (default: CLIP_MODE)",
+    )
+    pipeline_cmd.add_argument(
+        "--format",
+        choices=["narrative", "banter", "dialogue"],
+        default=None,
+        help="Storytelling format: narrative (single narrator), banter (2 friends reacting), "
+        "or dialogue (in-scene historical characters speaking) (default: STORY_FORMAT)",
     )
     pipeline_cmd.add_argument(
         "--video-model",
@@ -36,6 +44,37 @@ def build_parser() -> argparse.ArgumentParser:
         choices=style_names(),
         default=None,
         help=f"Visual art style: {', '.join(style_names())} (default: VISUAL_STYLE)",
+    )
+    pipeline_cmd.add_argument(
+        "--language",
+        "-l",
+        choices=["ne", "en", "hi"],
+        default=None,
+        help="Language for narration, captions, and audio: ne (Nepali), en (English), hi (Hindi) (default: LANGUAGE)",
+    )
+    pipeline_cmd.add_argument(
+        "--prompt",
+        "-p",
+        default=None,
+        help="Additional creative direction, style rules, or tone instructions passed to the AI "
+        "(e.g. 'make a brain rot content that will go viral')",
+    )
+    pipeline_cmd.add_argument(
+        "--music",
+        default=None,
+        help="Background music override: audio file path, 'none' to disable, or custom style prompt",
+    )
+    pipeline_cmd.add_argument(
+        "--captions",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="Burn on-screen captions into the video (use --no-captions to disable; default: SHOW_CAPTIONS)",
+    )
+    pipeline_cmd.add_argument(
+        "--tts-provider",
+        choices=["awaj", "google"],
+        default=None,
+        help="TTS provider: awaj (LifeMeter Nepali cloned voice) or google (default: TTS_PROVIDER)",
     )
     pipeline_cmd.add_argument(
         "--publish",
@@ -58,6 +97,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         help="Publish every tracked run with a ready video that hasn't been uploaded yet",
+    )
+    upload_cmd.add_argument(
+        "--upload-mode",
+        choices=["resumable", "gcs"],
+        default=None,
+        help="How to send the video: resumable (direct bytes upload to Meta, no bucket) or gcs "
+        "(default: INSTAGRAM_UPLOAD_MODE)",
     )
 
     return parser
@@ -101,15 +147,41 @@ def main() -> None:
         return
 
     if args.command == "run":
+        if args.language:
+            settings.LANGUAGE = args.language
         if args.style:
             settings.VISUAL_STYLE = args.style
         if args.mode:
             settings.CLIP_MODE = args.mode
+        if args.format:
+            settings.STORY_FORMAT = args.format
+        if args.captions is not None:
+            settings.SHOW_CAPTIONS = args.captions
         if args.video_model:
             settings.VIDEO_MODEL = args.video_model
+        if args.tts_provider:
+            settings.TTS_PROVIDER = args.tts_provider
         if args.publish:
             settings.AUTO_PUBLISH = True
-        run_pipeline_v1(topic=args.topic, run_id=args.run_id, visual_style=args.style)
+        try:
+            run_pipeline_v1(
+                topic=args.topic,
+                run_id=args.run_id,
+                visual_style=args.style,
+                language=args.language,
+                additional_prompt=args.prompt,
+                music=args.music,
+                story_format=args.format,
+            )
+        except TypeError:
+            run_pipeline_v1(
+                topic=args.topic,
+                run_id=args.run_id,
+                visual_style=args.style,
+                language=args.language,
+                additional_prompt=args.prompt,
+                music=args.music,
+            )
         return
 
     if args.command == "list":
@@ -117,6 +189,8 @@ def main() -> None:
         return
 
     if args.command == "instagram":
+        if args.upload_mode:
+            settings.INSTAGRAM_UPLOAD_MODE = args.upload_mode
         if args.all:
             published = publish_all_pending()
             print(f"Published {len(published)} run(s): {', '.join(published) or '(none pending)'}")

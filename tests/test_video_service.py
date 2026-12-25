@@ -208,6 +208,7 @@ def test_merge_adds_the_channel_mark_and_the_follow_tag(tmp_path, monkeypatch):
     from aitihasik_katha.services.video_service import FOLLOW_TAG_SECONDS, merge_video_clips
 
     monkeypatch.setattr(settings, "CHANNEL_HANDLE", "@aitihasik_katha")
+    monkeypatch.setattr(settings, "FOLLOW_TAG", "फलो गर्नुस् — हरेक हप्ता नेपालको एउटा अनसुनेको इतिहास")
 
     clips = []
     for idx in range(2):
@@ -255,11 +256,12 @@ def test_background_music_is_mixed_under_the_voice_not_instead_of_it(tmp_path):
     assert music_power < voice_power * 0.3  # the music stays quiet
 
 
-def test_there_is_no_corner_mark_by_default_but_the_follow_tag_still_shows(tmp_path):
+def test_there_is_no_corner_mark_and_no_follow_tag_by_default(tmp_path):
     from aitihasik_katha.core.settings import settings
     from aitihasik_katha.services.video_service import merge_video_clips
 
     assert settings.CHANNEL_HANDLE == ""
+    assert settings.FOLLOW_TAG == ""
     clips = []
     for idx in range(2):
         path = str(tmp_path / f"video_clip_{idx}.mp4")
@@ -272,7 +274,7 @@ def test_there_is_no_corner_mark_by_default_but_the_follow_tag_still_shows(tmp_p
     video = VideoFileClip(output)
     try:
         assert video.get_frame(4.0)[130:200, 20:380].max() < 60  # nothing in the corner
-        assert video.get_frame(video.duration - 0.8)[1000:1100, 60:660].max() > 150  # follow line at the end
+        assert video.get_frame(video.duration - 0.8)[1000:1100, 60:660].max() < 60  # no follow line at the end
     finally:
         video.close()
 
@@ -284,7 +286,7 @@ def test_apply_cinematic_transitions_preserves_total_duration(tmp_path):
     c2 = ColorClip(size=(100, 100), color=(20, 200, 20), duration=2.0)
     c3 = ColorClip(size=(100, 100), color=(20, 20, 200), duration=2.0)
 
-    transitioned = apply_cinematic_transitions([c1, c2, c3], style="dissolve", duration=0.25)
+    transitioned = apply_cinematic_transitions([c1, c2, c3], style="dip_to_black", duration=0.25)
     assert len(transitioned) == 3
 
     final = concatenate_videoclips(transitioned)
@@ -299,6 +301,53 @@ def test_apply_cinematic_transitions_preserves_total_duration(tmp_path):
         final.close()
         for c in (c1, c2, c3):
             c.close()
+
+
+def test_build_transition_overlays_optical_dissolve():
+    from aitihasik_katha.services.video_service import build_transition_overlays, concatenate_videoclips
+    from moviepy import CompositeVideoClip
+
+    c1 = ColorClip(size=(100, 100), color=(255, 0, 0), duration=2.0)
+    c2 = ColorClip(size=(100, 100), color=(0, 255, 0), duration=2.0)
+
+    overlays = build_transition_overlays([c1, c2], style="dissolve", duration=0.25)
+    assert len(overlays) == 1
+    assert overlays[0].duration == pytest.approx(0.25, abs=0.01)
+
+    base = concatenate_videoclips([c1, c2])
+    final = CompositeVideoClip([base, *overlays])
+    try:
+        assert final.duration == pytest.approx(4.0, abs=0.01)
+        # Before cut: pure red
+        assert final.get_frame(1.9)[50, 50, 0] > 200
+        # Mid-dissolve at t=2.125: genuine color blend (both red and green active, not dipped to black!)
+        mid = final.get_frame(2.125)[50, 50]
+        assert mid[0] > 50  # red fading out
+        assert mid[1] > 50  # green showing underneath
+        # After dissolve: pure green
+        assert final.get_frame(2.3)[50, 50, 1] > 200
+    finally:
+        final.close()
+        base.close()
+        for ov in overlays:
+            ov.close()
+        c1.close()
+        c2.close()
+
+
+def test_build_transition_overlays_film_flash():
+    from aitihasik_katha.services.video_service import build_transition_overlays
+
+    c1 = ColorClip(size=(100, 100), color=(50, 50, 50), duration=2.0)
+    c2 = ColorClip(size=(100, 100), color=(50, 50, 50), duration=2.0)
+
+    overlays = build_transition_overlays([c1, c2], style="film_flash", duration=0.16)
+    assert len(overlays) == 1
+    assert overlays[0].duration == pytest.approx(0.16, abs=0.01)
+    for ov in overlays:
+        ov.close()
+    c1.close()
+    c2.close()
 
 
 def test_apply_cinematic_transitions_disabled_when_style_is_none():
@@ -322,3 +371,86 @@ def test_build_reels_caption_clip_produces_clean_subtitle():
         assert tuple(caption.size) == (720, 1280)
     finally:
         caption.close()
+
+
+def test_mix_background_music_ducks_under_active_speech(tmp_path):
+    import numpy as np
+    from moviepy import AudioArrayClip
+    from aitihasik_katha.services.video_service import _mix_background_music
+
+    fps = 44100
+    # Voice: 1.5s silence + 1.5s active 440Hz speech + 1.5s silence
+    silence = np.zeros((int(1.5 * fps), 2), dtype=np.float64)
+    speech_t = np.arange(int(1.5 * fps)) / fps
+    speech = (0.4 * np.sin(2 * np.pi * 440 * speech_t))[:, None].repeat(2, 1)
+    voice_arr = np.concatenate([silence, speech, silence], axis=0)
+    voice_clip = AudioArrayClip(voice_arr, fps=fps)
+
+    # Constant 300Hz BGM clip (kept below the 2.4kHz vocal pocket)
+    bgm_t = np.arange(int(2.0 * fps)) / fps
+    bgm_arr = (0.3 * np.sin(2 * np.pi * 300 * bgm_t))[:, None].repeat(2, 1)
+    bgm_path = str(tmp_path / "bgm.wav")
+    AudioArrayClip(bgm_arr, fps=fps).write_audiofile(bgm_path, logger=None)
+
+    mixed = _mix_background_music(bgm_path, duration=4.5, voice_clip=voice_clip, fps=fps)
+    try:
+        out = mixed.to_soundarray(fps=fps)
+        # Middle speech window [2.0s..2.5s] should be noticeably quieter than pause window [1.1s..1.35s]
+        pause_rms = float(np.sqrt(np.mean(out[int(1.1 * fps):int(1.35 * fps)] ** 2)))
+        speech_rms = float(np.sqrt(np.mean(out[int(2.0 * fps):int(2.5 * fps)] ** 2)))
+        assert pause_rms > speech_rms * 1.3
+    finally:
+        mixed.close()
+        voice_clip.close()
+
+
+def test_build_reels_caption_clip_supports_custom_speaker_color():
+    from aitihasik_katha.services.video_service import _build_reels_caption_clip
+
+    caption = _build_reels_caption_clip("साँच्चै?", start_time=0.0, end_time=1.0, video_w=720, video_h=1280, color="#FFD166")
+    try:
+        frame = caption.get_frame(0.5)
+        # Non-empty RGBA/RGB mask where yellow tint (R > B) is present
+        assert frame.shape[:2] == (1280, 720)
+        assert int(frame[:, :, 0].max()) > 200
+        assert int(frame[:, :, 0].sum()) > int(frame[:, :, 2].sum())
+    finally:
+        caption.close()
+
+
+def test_prepend_cover_frame_places_cover_at_t0_and_preserves_audio(tmp_path):
+    import numpy as np
+    from PIL import Image
+    from moviepy import AudioArrayClip, ColorClip, VideoFileClip
+    from aitihasik_katha.services.video_service import prepend_cover_frame
+
+    src_video = str(tmp_path / "src.mp4")
+    cover_img = str(tmp_path / "cover.jpg")
+    out_video = str(tmp_path / "out.mp4")
+
+    # Blue 360x640 main video with 44.1kHz stereo audio
+    audio_samples = np.zeros((44100, 2), dtype=np.float64)
+    clip = ColorClip(size=(360, 640), color=(20, 40, 220), duration=1.0).with_audio(
+        AudioArrayClip(audio_samples, fps=44100)
+    )
+    clip.write_videofile(src_video, fps=30, codec="libx264", audio_codec="aac", logger=None)
+    clip.close()
+
+    # Solid red 1080x1920 JPEG cover image (different resolution + pixel format)
+    Image.new("RGB", (1080, 1920), (230, 30, 30)).save(cover_img, format="JPEG")
+
+    result = prepend_cover_frame(src_video, cover_img, out_video, duration_seconds=0.15)
+    assert result == out_video
+
+    verified = VideoFileClip(out_video)
+    try:
+        assert tuple(verified.size) == (360, 640)
+        assert verified.audio is not None
+        assert verified.duration == pytest.approx(1.15, abs=0.1)
+        frame0 = verified.get_frame(0.0)
+        later = verified.get_frame(0.6)
+        # Frame 0 is red cover (R >> B); later frame is blue video (B >> R)
+        assert float(frame0[:, :, 0].mean()) > 180 and float(frame0[:, :, 2].mean()) < 80
+        assert float(later[:, :, 2].mean()) > 180 and float(later[:, :, 0].mean()) < 80
+    finally:
+        verified.close()

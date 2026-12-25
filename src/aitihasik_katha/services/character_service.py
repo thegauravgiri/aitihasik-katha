@@ -124,13 +124,20 @@ def _ask_json(prompt: str):
 
 
 @retry(exceptions=(Exception,), max_attempts=3, delay_seconds=5)
-def build_character_sheet(story: str, visual_style: str | None = None) -> dict:
+def build_character_sheet(
+    story: str, visual_style: str | None = None, additional_prompt: str | None = None
+) -> dict:
     style_obj = get_style(visual_style or settings.VISUAL_STYLE)
     prompt = CHARACTER_SHEET_PROMPT.format(
         story=story,
         max_characters=MAX_CHARACTERS,
         character_guidance=style_obj.character_style_guidance,
     )
+    if additional_prompt and additional_prompt.strip():
+        prompt += (
+            "\nAdditional user creative direction (adapt visual vibe, energy, and framing accordingly): "
+            + additional_prompt.strip()
+        )
     sheet = _ask_json(prompt)
     if not isinstance(sheet, dict) or not isinstance(sheet.get("characters"), list):
         raise ValueError(f"Character sheet has unexpected shape: {sheet!r}")
@@ -147,12 +154,20 @@ def build_character_sheet(story: str, visual_style: str | None = None) -> dict:
 
 
 @retry(exceptions=(Exception,), max_attempts=3, delay_seconds=5)
-def plan_scenes(scenes: list[str], sheet: dict) -> list[dict]:
+def plan_scenes(
+    scenes: list[str], sheet: dict, additional_prompt: str | None = None
+) -> list[dict]:
     characters = "\n".join(
         f"- {c['id']}: {c['name']} - {c['description']}" for c in sheet["characters"]
     ) or "(none)"
     numbered = "\n".join(f"{idx + 1}. {scene}" for idx, scene in enumerate(scenes))
-    plan = _ask_json(SCENE_PLAN_PROMPT.format(characters=characters, scenes=numbered, count=len(scenes)))
+    prompt = SCENE_PLAN_PROMPT.format(characters=characters, scenes=numbered, count=len(scenes))
+    if additional_prompt and additional_prompt.strip():
+        prompt += (
+            "\nAdditional user creative direction (adapt visual vibe, energy, and framing accordingly): "
+            + additional_prompt.strip()
+        )
+    plan = _ask_json(prompt)
     if not isinstance(plan, list) or len(plan) != len(scenes):
         raise ValueError(f"Scene plan has {len(plan) if isinstance(plan, list) else 'no'} entries, expected {len(scenes)}")
 

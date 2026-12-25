@@ -24,6 +24,8 @@ def wired_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "RUNS_PATH", str(tmp_path))
     monkeypatch.setattr(settings, "CLIP_MODE", "video")
     monkeypatch.setattr(settings, "AUTO_PUBLISH", True)
+    monkeypatch.setattr(settings, "INSTAGRAM_UPLOAD_MODE", "gcs")
+    monkeypatch.setattr(settings, "BUCKET", "test-bucket")
 
     calls = []
 
@@ -494,4 +496,187 @@ def test_pipeline_rejects_invalid_visual_style(wired_pipeline):
     with pytest.raises(ValueError, match="Unknown visual style"):
         pipeline.run_pipeline_v1(topic="test", run_id="bad-style", visual_style="nonexistent")
     assert calls == []
+
+
+def test_pipeline_accepts_language_option(wired_pipeline, monkeypatch):
+    _, calls = wired_pipeline
+    passed_lang = []
+    monkeypatch.setattr(
+        pipeline,
+        "_generate_story_stage",
+        lambda run_path, topic, language=None: passed_lang.append(language) or "story",
+    )
+    pipeline.run_pipeline_v1(topic="test", run_id="english-run", language="en")
+    assert passed_lang == ["en"]
+
+
+def test_pipeline_forwards_additional_prompt_and_music_and_cli_flags(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+
+    parser = build_parser()
+    args = parser.parse_args(["run", "--prompt", "make a brain rot content", "--music", "phonk beat"])
+    assert args.prompt == "make a brain rot content"
+    assert args.music == "phonk beat"
+
+    tmp_path, _ = wired_pipeline
+    seen = {}
+
+    def _write_story(topic=None, language=None, additional_prompt=None):
+        seen["story_prompt"] = additional_prompt
+        return Story(text="one two three. four five six.", plan={"seconds": 45, "reason": "r", "target_words": 99})
+
+    def _bgm(topic=None, story=None, plan=None, output_path=None, additional_prompt=None, visual_style=None, music_override=None):
+        seen["music_prompt"] = additional_prompt
+        seen["music_override"] = music_override
+        return None
+
+    monkeypatch.setattr(pipeline, "write_story", _write_story)
+    monkeypatch.setattr(pipeline, "get_background_music", _bgm)
+
+    pipeline.run_pipeline_v1(
+        topic="test",
+        run_id="prompt-run",
+        additional_prompt="make a brain rot content",
+        music="none",
+    )
+
+    assert seen["story_prompt"] == "make a brain rot content"
+    assert seen["music_prompt"] == "make a brain rot content"
+    assert seen["music_override"] == "none"
+    saved = tmp_path / "prompt-run" / settings.OUTPUT_PATH / "user_prompt.txt"
+    assert saved.read_text(encoding="utf-8") == "make a brain rot content"
+
+
+def test_pipeline_3d_dialogue_mode_skips_ai_image_and_video(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+    from aitihasik_katha.services.dialogue_service import DialogueScript, DialogueSpeaker, DialogueTurn
+
+    parser = build_parser()
+    args = parser.parse_args(["run", "--mode", "3d", "--format", "banter"])
+    assert args.mode == "3d"
+    assert args.format == "banter"
+
+    tmp_path, calls = wired_pipeline
+    monkeypatch.setattr(settings, "CLIP_MODE", "3d")
+    monkeypatch.setattr(settings, "AUTO_PUBLISH", False)
+
+    script = DialogueScript(
+        topic="Bikram Sambat",
+        story_format="banter",
+        language="ne",
+        setting_hint="chiya_pasal",
+        speakers=[
+            DialogueSpeaker(id="a", name="Aarav", role="Host", caption_color="#FFFFFF"),
+            DialogueSpeaker(id="b", name="Kiran", role="Friend", caption_color="#FFD166"),
+        ],
+        turns=[
+            DialogueTurn(speaker_id="a", text="हामी ५७ वर्ष अगाडि छौँ।", card_title="२०८३ B.S."),
+            DialogueTurn(speaker_id="b", text="साँच्चै हो र?", interrupt=True),
+        ],
+    )
+
+    monkeypatch.setattr(pipeline, "write_dialogue", lambda **kwargs: script)
+
+    def _fake_dialogue_audio(turns, speakers, audio_dir, output_path, language=None, additional_prompt=None):
+        calls.append(("dialogue_audio", len(turns)))
+        with open(output_path, "w", encoding="utf-8") as f:
+            f.write("fake-dialogue-audio")
+        return output_path, [
+            {"index": 0, "speaker_id": "a", "speaker_name": "Aarav", "caption_color": "#FFFFFF", "text": turns[0].text, "start": 0.0, "end": 1.5, "duration": 1.5, "audio_path": output_path},
+            {"index": 1, "speaker_id": "b", "speaker_name": "Kiran", "caption_color": "#FFD166", "text": turns[1].text, "start": 1.55, "end": 3.0, "duration": 1.45, "audio_path": output_path},
+        ]
+
+    monkeypatch.setattr(pipeline, "generate_dialogue_audio", _fake_dialogue_audio)
+    monkeypatch.setattr(pipeline, "extract_lipsync_tracks", lambda timings, total_duration, fps=30: {"fps": fps, "duration": total_duration, "num_frames": 90, "tracks": {}})
+    monkeypatch.setattr(pipeline, "resolve_3d_real_media", lambda turns, rp: {})
+    monkeypatch.setattr(pipeline, "build_3d_scene_blueprint", lambda *a, **kw: {"environment": "chiya_pasal", "characters": [], "turns": []})
+
+    def _fake_render_3d(cfg, lipsync, output_mp4, cover_frame_path=None):
+        calls.append(("render_3d", output_mp4))
+        with open(output_mp4, "w", encoding="utf-8") as f:
+            f.write("fake-3d-mp4")
+        if cover_frame_path:
+            with open(cover_frame_path, "w", encoding="utf-8") as f:
+                f.write("fake-3d-cover")
+        return output_mp4
+
+    monkeypatch.setattr(pipeline, "render_3d_video", _fake_render_3d)
+
+    res = pipeline.run_pipeline_v1(topic="Bikram Sambat", run_id="mode-3d-test", story_format="banter")
+    assert res is not None
+    kinds = [c[0] for c in calls]
+    assert "dialogue_audio" in kinds
+    assert "render_3d" in kinds
+    # Must NOT generate per-scene AI images or Veo/Omni clips in 3d mode
+    assert "frame" not in kinds
+    assert "clip" not in kinds
+    out_dir = tmp_path / "mode-3d-test" / settings.OUTPUT_PATH
+    for fname in ("dialogue.json", "turn_timings.json", "lipsync_3d.json", "scene_3d.json", "format.txt"):
+        assert (out_dir / fname).exists(), fname
+
+
+def test_pipeline_3d_narrative_mode_uses_storyboard_and_skips_ai_clips(wired_pipeline, monkeypatch):
+    tmp_path, calls = wired_pipeline
+    monkeypatch.setattr(settings, "CLIP_MODE", "3d")
+    monkeypatch.setattr(settings, "STORY_FORMAT", "narrative")
+    monkeypatch.setattr(settings, "AUTO_PUBLISH", False)
+
+    def _fake_build_sb(run_path, topic, story, turn_timings, visual_style="realistic", additional_prompt=None):
+        calls.append(("build_storyboard", len(turn_timings)))
+        scenes_dir = tmp_path / "mode-3d-narrative" / "scenes_3d"
+        scenes_dir.mkdir(parents=True, exist_ok=True)
+        return {
+            "fps": 30,
+            "duration": 3.0,
+            "palette": {},
+            "scenes": [{"index": 0, "start": 0.0, "end": 3.0, "module_url": "/run_scenes/scene_00.js"}],
+        }, scenes_dir
+
+    def _fake_render_sb(cfg, scenes_dir, output_mp4, cover_frame_path=None):
+        calls.append(("render_storyboard", output_mp4))
+        with open(output_mp4, "w", encoding="utf-8") as f:
+            f.write("fake-sb-mp4")
+        if cover_frame_path:
+            with open(cover_frame_path, "w", encoding="utf-8") as f:
+                f.write("fake-sb-cover")
+        return output_mp4
+
+    monkeypatch.setattr(pipeline, "build_and_verify_3d_storyboard", _fake_build_sb)
+    monkeypatch.setattr(pipeline, "render_3d_storyboard_video", _fake_render_sb)
+    monkeypatch.setattr(pipeline, "render_3d_video", lambda *a, **kw: (_ for _ in ()).throw(AssertionError("should use storyboard")))
+
+    res = pipeline.run_pipeline_v1(topic="First Car", run_id="mode-3d-narrative", story_format="narrative")
+    assert res is not None
+    kinds = [c[0] for c in calls]
+    assert "build_storyboard" in kinds
+    assert "render_storyboard" in kinds
+    assert "frame" not in kinds
+    assert "clip" not in kinds
+    assert (tmp_path / "mode-3d-narrative" / settings.OUTPUT_PATH / "turn_timings.json").exists()
+
+
+def test_cli_captions_toggle_and_pipeline_respects_show_captions_false(wired_pipeline, monkeypatch):
+    from aitihasik_katha.cli import build_parser
+
+    parser = build_parser()
+    assert parser.parse_args(["run", "--no-captions"]).captions is False
+    assert parser.parse_args(["run", "--captions"]).captions is True
+    assert parser.parse_args(["run"]).captions is None
+
+    _, calls = wired_pipeline
+    monkeypatch.setattr(settings, "SHOW_CAPTIONS", False)
+    seen_subs = []
+
+    def _capture_merge(output_path, voice_over, subtitles, clip_filenames, hook_title=None, branding=False,
+                       background_music=None):
+        seen_subs.append(subtitles)
+        calls.append(("merge", tuple(clip_filenames), hook_title))
+        return output_path
+
+    monkeypatch.setattr(pipeline, "merge_video_clips", _capture_merge)
+    monkeypatch.setattr(pipeline, "get_subtitle", lambda response: [((0.0, 0.5), "one")])
+    pipeline.run_pipeline_v1(topic="test", run_id="no-caps-run")
+
+    assert seen_subs == [None]
+
 

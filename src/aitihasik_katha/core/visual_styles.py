@@ -254,6 +254,37 @@ VISUAL_STYLES: Mapping[str, VisualStyle] = {
         allow_real_media=True,
         film_look=True,
     ),
+    "3d_explainer": VisualStyle(
+        name="3d_explainer",
+        label="3D Explainer CGI (Cycles / UE5)",
+        description="Hyper-detailed Blender Cycles / Unreal Engine 5 3D animated explainer aesthetic (Zack D. Films style) with subsurface scattering, rich environments, and volumetric hero lighting.",
+        frame_prefix=(
+            "Vertical 9:16 ultra-detailed 3D CGI animated explainer still (Blender Cycles and Unreal Engine 5 cinematic render, "
+            "Zack D. Films aesthetic): the opening frame of a high-retention viral 3D explainer scene. "
+            "One single full-frame image - never a collage, grid, split screen or comic panels. "
+            "No text, no captions, no watermark."
+        ),
+        house_look=(
+            "Hyper-detailed modern 3D CGI cinema look rendered in Blender Cycles / Unreal Engine 5: crisp subsurface scattering "
+            "on stylized semi-realistic 3D characters, intricate deeply detailed 3D environments and backgrounds "
+            "(authentic textures, weather, snow, carved wood, stone, mist, volumetric god-rays, atmospheric particles), "
+            "moody depth-of-field background contrasted with bright studio hero rim-lighting on the focal subject, "
+            "tactile PBR fabrics and surfaces. Never crude low-poly toy blocks, never flat 2D."
+        ),
+        video_motion_prompt=(
+            "hyper-detailed 3D CGI animated explainer shot (Blender Cycles / Unreal Engine 5 quality) with smooth, "
+            "physically accurate forward character locomotion, fluid cloth and atmospheric particle physics, crisp volumetric lighting, "
+            "and deliberate cinematic 3D camera push-in or tracking arc. Characters and vehicles strictly move forward "
+            "in the direction they face — never backwards or moonwalking — with solid ground contact and zero anatomical morphing."
+        ),
+        character_style_guidance=(
+            "Characters are high-detail stylized 3D CGI models (Zack D. Films / modern Unreal Engine 5 animated feature style): "
+            "expressive semi-realistic 3D faces with soft subsurface scattering, finely textured layered period Nepali clothing, "
+            "realistic hair and hats, consistent proportions and colors across every shot."
+        ),
+        allow_real_media=False,
+        film_look=False,
+    ),
 }
 
 DEFAULT_STYLE = "realistic"

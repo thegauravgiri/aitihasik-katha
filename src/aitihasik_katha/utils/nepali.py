@@ -40,12 +40,38 @@ BOOKISH_WORDS = {
 
 _DEVANAGARI = r"ऀ-ॿ"
 _SENTENCE_END = re.compile(rf"(?<=[{_DEVANAGARI}])\s*\.+(?=\s|$)")
+_ABBREVIATIONS = (r"वि\.सं", r"इ\.सं", r"डा", r"नं", r"प्रा", r"श्री")
+
+_VI_SAM_PATTERN = re.compile(r"वि\s*[\.।]\s*सं(?:\s*[\.।])?|वि\s+सं(?=[\s\d])")
+_I_SAM_PATTERN = re.compile(r"इ\s*[\.।]\s*सं(?:\s*[\.।])?|इ\s+सं(?=[\s\d])")
+_DR_PATTERN = re.compile(r"डा\s*[\.।]\s*(?=[ऀ-ॿ])")
+_PROF_PATTERN = re.compile(r"प्रा\s*[\.।]\s*(?=[ऀ-ॿ])")
+_NO_PATTERN = re.compile(r"नं\s*[\.।]\s*(?=[\d])")
+_KM_PATTERN = re.compile(r"कि\s*[\.।]\s*मि\s*[\.।]?")
+
+
+def expand_nepali_abbreviations(text: str) -> str:
+    """Expand abbreviations that TTS engines mispronounce into full spoken Nepali.
+
+    E.g. 'वि.सं.' is mispronounced as 'bisham' by TTS; expanding it to 'विक्रम संवत्'
+    ensures accurate, natural spoken pronunciation ('Bikram Sambat') and consistent subtitles.
+    """
+    text = _VI_SAM_PATTERN.sub("विक्रम संवत् ", text)
+    text = _I_SAM_PATTERN.sub("ईस्वी संवत् ", text)
+    text = _DR_PATTERN.sub("डाक्टर ", text)
+    text = _PROF_PATTERN.sub("प्राध्यापक ", text)
+    text = _NO_PATTERN.sub("नम्बर ", text)
+    text = _KM_PATTERN.sub("किलोमिटर ", text)
+    return re.sub(r" +", " ", text).strip()
 
 
 def nepali_punctuation(text: str) -> str:
     """Use the purna biram (।) instead of a full stop after Nepali (Devanagari) sentences.
-    A full stop after English words, numbers or URLs is left alone."""
-    return _SENTENCE_END.sub("।", text)
+    A full stop after English words, numbers, URLs, or standard Devanagari abbreviations (वि.सं., डा., नं.) is left alone."""
+    converted = _SENTENCE_END.sub("।", text)
+    for abbr in _ABBREVIATIONS:
+        converted = re.sub(rf"({abbr})।", r"\1.", converted)
+    return converted
 
 
 def bookish_words(text: str) -> list[str]:

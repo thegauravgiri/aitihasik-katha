@@ -35,12 +35,19 @@ def test_missing_fields_default_to_a_passing_review(monkeypatch):
     assert review.unsupported_claims == []
     assert review.weak_hook is False
     assert review.missing_cta is False
+    assert review.too_educational is False
 
 
 def test_missing_cta_is_flagged(monkeypatch):
     monkeypatch.setattr(review_service, "ask_json", lambda prompt: {"missing_cta": True})
     review = review_service.review_story("t", "s", "b")
     assert review.missing_cta is True
+
+
+def test_too_educational_is_flagged(monkeypatch):
+    monkeypatch.setattr(review_service, "ask_json", lambda prompt: {"too_educational": True})
+    review = review_service.review_story("t", "s", "b")
+    assert review.too_educational is True
 
 
 
@@ -65,3 +72,70 @@ def test_the_reviewer_judges_from_the_view_of_a_viewer_who_knows_no_history(monk
     review_service.review_story("t", "s", "b")
 
     assert "knows no history" in prompts[0]
+
+
+def test_audience_perspective_fault_is_flagged(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "audience_perspective_fault": "Treats viewers as tourists entering Nepal",
+            "virality_score": 6.0,
+            "is_too_damn_good": True,
+        },
+    )
+    review = review_service.review_story("t", "s", "b", language="ne")
+    assert review.audience_perspective_fault == "Treats viewers as tourists entering Nepal"
+    assert review.is_too_damn_good is False  # Guardrail prevents flawed script from being too damn good
+    assert review.virality_score == 6.0
+
+
+def test_is_too_damn_good_requires_clean_record_and_high_score(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "answers_topic": True,
+            "weak_hook": False,
+            "audience_perspective_fault": "",
+            "too_educational": False,
+            "boring_or_lecture_parts": [],
+            "cringe_or_preachy_parts": [],
+            "unsupported_claims": [],
+            "confusing_parts": [],
+            "missing_cta": False,
+            "virality_score": 9.2,
+            "is_too_damn_good": True,
+            "actionable_rewrite_notes": [],
+        },
+    )
+    review = review_service.review_story("t", "s", "b", language="ne")
+    assert review.is_too_damn_good is True
+    assert review.virality_score == 9.2
+
+
+def test_boring_and_cringe_parts_are_extracted(monkeypatch):
+    monkeypatch.setattr(
+        review_service,
+        "ask_json",
+        lambda prompt: {
+            "boring_or_lecture_parts": ["lecture paragraph 1"],
+            "cringe_or_preachy_parts": ["moralizing sentence"],
+            "actionable_rewrite_notes": ["make it thrilling"],
+        },
+    )
+    review = review_service.review_story("t", "s", "b")
+    assert review.boring_or_lecture_parts == ["lecture paragraph 1"]
+    assert review.cringe_or_preachy_parts == ["moralizing sentence"]
+    assert review.actionable_rewrite_notes == ["make it thrilling"]
+    assert review.is_too_damn_good is False
+
+
+def test_additional_prompt_is_injected_into_review_prompt(monkeypatch):
+    prompts = []
+    monkeypatch.setattr(review_service, "ask_json", lambda prompt: prompts.append(prompt) or {})
+
+    review_service.review_story("t", "s", "b", additional_prompt="make a brain rot content that will go viral")
+
+    assert "make a brain rot content that will go viral" in prompts[0]
+    assert "USER DIRECTION COMPLIANCE" in prompts[0]

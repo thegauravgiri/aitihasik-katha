@@ -29,6 +29,7 @@ def wired(monkeypatch):
     monkeypatch.setattr(story_service, "research", lambda topic=None: Research(brief="kite facts"))
     monkeypatch.setattr(settings, "USE_WEB_RESEARCH", True)
     monkeypatch.setattr(settings, "USE_STORY_REVIEW", True)
+    monkeypatch.setattr(settings, "LANGUAGE", "ne")
 
     def _invoke(prompt):
         state["prompts"].append(prompt)
@@ -253,6 +254,15 @@ def test_a_draft_with_missing_cta_is_sent_back(wired):
     assert "without an organic spoken call to action" in wired["prompts"][1]
 
 
+def test_a_draft_that_is_too_educational_is_sent_back(wired):
+    wired["drafts"] = [GOOD, GOOD + " नयाँ"]
+    wired["reviews"] = [Review(too_educational=True), Review()]
+
+    story_service.write_story(topic=TOPIC)
+
+    assert "too educational" in wired["prompts"][1]
+
+
 
 def test_claims_the_research_does_not_support_stop_the_run_instead_of_being_published(wired):
     wired["reviews"] = [Review(unsupported_claims=["the state made it a national festival in 1900"])]
@@ -296,3 +306,75 @@ def test_the_prompt_drops_side_details_and_keeps_religion_out_unless_it_is_the_t
 
     assert "Leave out side details" in wired["prompts"][0]
     assert "Keep religion out unless the topic is about it" in wired["prompts"][0]
+
+
+def test_write_story_expands_vi_sam_abbreviation_to_bikram_sambat(wired):
+    wired["drafts"] = ["वि.सं. २०२८ सालमा यस्तो भयो। " + GOOD]
+
+    story = story_service.write_story(topic=TOPIC)
+
+    assert story.text.startswith("विक्रम संवत् २०२८ सालमा यस्तो भयो।")
+
+
+def test_audience_perspective_fault_triggers_rewrite(wired):
+    wired["drafts"] = [GOOD, GOOD]
+    wired["reviews"] = [
+        Review(audience_perspective_fault="Addresses local viewer as a foreigner arriving in Nepal", is_too_damn_good=False),
+        Review(is_too_damn_good=True),
+    ]
+
+    story = story_service.write_story(topic=TOPIC)
+
+    assert story.text == GOOD
+    assert len(wired["prompts"]) == 2
+    assert "AUDIENCE PERSPECTIVE BLUNDER" in wired["prompts"][1]
+    assert "The audience is already in Nepal" in wired["prompts"][1]
+
+
+def test_evaluator_directives_trigger_rewrite_when_not_too_damn_good(wired):
+    wired["drafts"] = [GOOD, GOOD]
+    wired["reviews"] = [
+        Review(is_too_damn_good=False, actionable_rewrite_notes=["Raise the stakes in sentence 3"]),
+        Review(is_too_damn_good=True),
+    ]
+
+    story = story_service.write_story(topic=TOPIC)
+
+    assert story.text == GOOD
+    assert len(wired["prompts"]) == 2
+    assert "Evaluator directive: Raise the stakes in sentence 3" in wired["prompts"][1]
+
+
+def test_write_story_supports_english_and_hindi(wired):
+    story_service.write_story(topic=TOPIC, language="en")
+    assert "TARGET LANGUAGE: en" in wired["prompts"][0]
+    assert "creator English" in wired["prompts"][0]
+
+    wired["prompts"].clear()
+    story_service.write_story(topic=TOPIC, language="hi")
+    assert "TARGET LANGUAGE: hi" in wired["prompts"][0]
+    assert "conversational Hindi" in wired["prompts"][0]
+
+
+def test_additional_prompt_steers_story_planner_writer_and_reviewer(wired, monkeypatch):
+    plan_calls = []
+    review_calls = []
+
+    def _plan(topic, brief, additional_prompt=None):
+        plan_calls.append(additional_prompt)
+        return wired["plan"]
+
+    def _review(topic, text, brief, language="ne", additional_prompt=None):
+        review_calls.append(additional_prompt)
+        return Review()
+
+    monkeypatch.setattr(story_service, "plan_script", _plan)
+    monkeypatch.setattr(story_service, "review_story", _review)
+
+    directive = "make a brain rot content that will go viral"
+    story_service.write_story(topic=TOPIC, additional_prompt=directive)
+
+    assert directive in wired["prompts"][0]
+    assert "HIGHEST PRIORITY" in wired["prompts"][0]
+    assert plan_calls == [directive]
+    assert review_calls == [directive]

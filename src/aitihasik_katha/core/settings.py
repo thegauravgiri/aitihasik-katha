@@ -18,6 +18,23 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     CHAT_MODEL: str = ""
     AUDIO_MODEL: str = ""
+
+    # --- Text-to-Speech (TTS) ---
+    # "awaj" uses the custom cloned Nepali voice (from LifeMeter); "google" uses Google Cloud TTS.
+    TTS_PROVIDER: str = "awaj"
+    AWAJ_TTS_BASE_URL: str = "https://tts.batcave.awaj.ai/tts/generate-from-voice"
+    AWAJ_TTS_VOICE_ID: str = "28f1d397-a551-4107-aff9-0ce50454db05"
+    AWAJ_TTS_USER: str = ""
+    AWAJ_TTS_PASS: str = ""
+    AWAJ_TTS_NUM_STEP: int = 32
+    AWAJ_TTS_TIMEOUT_SECONDS: int = 180
+    AWAJ_TTS_MAX_WORKERS: int = 2
+    # Fallback aliases matching LifeMeter's .tts_env naming:
+    TTS_USER: str = ""
+    TTS_PASS: str = ""
+    # Bespoke instrumental background music generation model (Google Lyria via Interactions API).
+    MUSIC_MODEL: str = "lyria-3.5"
+    USE_AI_MUSIC: bool = True
     # Animates each scene's opening frame (Veo image-to-video).
     VIDEO_MODEL: str = "veo-3.1-lite-generate-preview"
     # Tried when VIDEO_MODEL blocks a scene (safety filters). Empty to skip straight to a camera move over the still.
@@ -31,9 +48,16 @@ class Settings(BaseSettings):
     # Per-request limit for Gemini API calls; a video clip normally takes 30-60s.
     GENAI_REQUEST_TIMEOUT_SECONDS: int = 300
     # How each scene is shown: "image" (still frame with a slow camera move - cheapest, no
-    # video model calls), "video" (every scene animated by VIDEO_MODEL), or "mixed" (the shot
-    # planner picks per scene; the opening hook is always video).
+    # video model calls), "video" (every scene animated by VIDEO_MODEL), "mixed" (the shot
+    # planner picks per scene; the opening hook is always video), or "3d" (local HTML/Three.js 3D studio).
     CLIP_MODE: str = "mixed"
+    # Storytelling format: "narrative" (single narrator), "banter" (2 friends reacting/discussing),
+    # or "dialogue" (in-scene historical characters speaking to each other).
+    STORY_FORMAT: str = "narrative"
+    # Local HTML/Three.js 3D studio render dimensions and framerate (used when CLIP_MODE="3d").
+    RENDER_3D_FPS: int = 30
+    RENDER_3D_WIDTH: int = 720
+    RENDER_3D_HEIGHT: int = 1280
     # Research the story's subject on the web (Google Search grounding) in addition to the archive.
     USE_WEB_RESEARCH: bool = True
     # Have the chat model check each draft against the topic and the research (and rewrite it)
@@ -65,6 +89,9 @@ class Settings(BaseSettings):
     INSTAGRAM_ACCESS_TOKEN: str = ""
     INSTAGRAM_PAGE_ACCESS_TOKEN: str = ""
     INSTAGRAM_USER_ID: str = ""
+    # How videos are uploaded to Instagram: "resumable" (send local video bytes directly
+    # to Meta's rupload endpoint — no GCS bucket needed) or "gcs" (upload to GCS bucket first).
+    INSTAGRAM_UPLOAD_MODE: str = "resumable"
 
     # Look of the finished video ---
     # Visual generation style for scenes, frames, and characters:
@@ -73,19 +100,26 @@ class Settings(BaseSettings):
     # Grain, vignette and a touch of contrast on every shot so generated frames and real photos
     # look like one documentary.
     FILM_LOOK: bool = True
+    # Burn word-by-word captions onto the rendered video. Can be overridden via --captions / --no-captions.
+    SHOW_CAPTIONS: bool = True
     # Show the hook title card overlaid across the video's opening seconds.
     # Off by default: keep opening seconds clean and cinematic without text obscuring the visual hook.
     SHOW_HOOK_TITLE: bool = False
     # A small handle shown in the corner of the video. Off by default (empty).
     CHANNEL_HANDLE: str = ""
-    FOLLOW_TAG: str = "फलो गर्नुस् — हरेक हप्ता नेपालको एउटा अनसुनेको इतिहास"
-    # Transition style between scenes: "none" (clean cinematic straight cuts - recommended for reels),
-    # "crossfade", or "dip_to_black".
-    TRANSITION_STYLE: str = "none"
-    TRANSITION_DURATION: float = 0.20
+    # On-screen follow banner shown over the closing seconds. Off by default (empty).
+    FOLLOW_TAG: str = ""
+    # Language for narration, subtitles, and audio: "ne" (Nepali), "en" (English), "hi" (Hindi)
+    LANGUAGE: str = "ne"
+    # Transition style between scenes: "dissolve" (seamless optical cross-dissolve overlay),
+    # "film_flash" (archival 16mm warm shutter light leak), "dip_to_black", or "none".
+    TRANSITION_STYLE: str = "dissolve"
+    TRANSITION_DURATION: float = 0.25
     # Royalty-free tracks (mp3/wav/m4a) dropped in this folder are mixed in quietly under the voice-over.
     BACKGROUND_MUSIC_DIR: str = "data/music"
     BACKGROUND_MUSIC_VOLUME: float = 0.10
+    # Target BGM-to-voice RMS ratio (~-17 dB) before sidechain speech ducking.
+    BACKGROUND_MUSIC_TARGET_RATIO: float = 0.14
 
     # --- Run output layout ---
     RUNS_PATH: str = "runs/"

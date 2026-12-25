@@ -143,3 +143,66 @@ def test_get_background_music_download_fail_no_fallback(tmp_path, monkeypatch):
     )
 
     assert result is None
+
+
+def test_build_music_prompt_adapts_to_brainrot_and_custom_style():
+    p_brainrot = music_service.build_music_prompt(
+        topic="Plane Hijack",
+        mood=MOOD_TENSION,
+        additional_prompt="make a brain rot content that will go viral",
+    )
+    assert "phonk" in p_brainrot.lower() or "808" in p_brainrot.lower()
+    assert "purely instrumental" in p_brainrot.lower()
+
+    p_custom = music_service.build_music_prompt(
+        topic="Plane Hijack",
+        custom_music_prompt="fast orchestral glitch beat",
+    )
+    assert "fast orchestral glitch beat" in p_custom
+    assert "no vocals" in p_custom.lower()
+
+
+def test_generate_ai_music_writes_decoded_audio(tmp_path, monkeypatch):
+    import base64
+    from types import SimpleNamespace
+    from aitihasik_katha.core.settings import settings
+
+    payload = b"ID3" + b"x" * 6000
+
+    class _FakeInteractions:
+        def create(self, model, input):
+            assert model == "lyria-3.5"
+            return SimpleNamespace(
+                output_audio=SimpleNamespace(
+                    data=base64.b64encode(payload).decode("ascii"),
+                    mime_type="audio/mp3",
+                )
+            )
+
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "test-key")
+    monkeypatch.setattr(settings, "MUSIC_MODEL", "lyria-3.5")
+    monkeypatch.setattr(music_service.genai, "Client", lambda api_key: SimpleNamespace(interactions=_FakeInteractions()))
+
+    out = tmp_path / "bgm.wav"
+    res = music_service.generate_ai_music("dark pulsing beat", out)
+    assert res == str(tmp_path / "bgm.mp3")
+    assert Path(res).read_bytes() == payload
+
+
+def test_get_background_music_overrides_and_ai_fallback(tmp_path, monkeypatch):
+    from aitihasik_katha.core.settings import settings
+
+    assert get_background_music("t", music_dir=tmp_path, music_override="none") is None
+
+    custom_file = tmp_path / "my_track.mp3"
+    custom_file.write_bytes(b"z" * 2000)
+    assert get_background_music("t", music_dir=tmp_path, music_override=str(custom_file)) == str(custom_file)
+
+    # When AI music fails, falls back cleanly to local cached file
+    monkeypatch.setattr(settings, "USE_AI_MUSIC", True)
+    monkeypatch.setattr(settings, "GEMINI_API_KEY", "k")
+    monkeypatch.setattr(music_service, "generate_ai_music", lambda prompt, out: None)
+    monkeypatch.setattr(requests, "get", MagicMock(side_effect=requests.RequestException("offline")))
+
+    res = get_background_music("t", music_dir=tmp_path, output_path=tmp_path / "run_bgm.mp3")
+    assert res == str(custom_file)

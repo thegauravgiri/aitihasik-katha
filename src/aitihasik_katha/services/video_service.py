@@ -1,12 +1,16 @@
+import json
 import math
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Iterable
 
 import numpy as np
 from moviepy import (
+    AudioArrayClip,
     AudioFileClip,
+    ColorClip,
     CompositeAudioClip,
     CompositeVideoClip,
     ImageClip,
@@ -17,6 +21,7 @@ from moviepy import (
     vfx,
 )
 from moviepy.video.tools.subtitles import file_to_subtitles
+from scipy import ndimage, signal
 
 from ..core.logging import get_logger
 from ..core.settings import settings
@@ -171,14 +176,21 @@ def fit_clip_to_duration(
     return output_path
 
 
-def _build_reels_caption_clip(text: str, start_time: float, end_time: float, video_w: int, video_h: int):
+def _build_reels_caption_clip(
+    text: str,
+    start_time: float,
+    end_time: float,
+    video_w: int,
+    video_h: int,
+    color: str = "#ffffff",
+):
     duration = max(0.1, float(end_time) - float(start_time))
     caption_text = format_text(nepali_punctuation(text)).upper()
     caption_font = str(Path("data/fonts/NotoSerifDevanagari-ExtraBold.ttf"))
 
-    font_size = max(48, int(video_w * 0.076))
+    font_size = max(42, int(video_w * 0.064))
     max_text_width = int(video_w * 0.88)
-    caption_box_h = int(video_h * 0.22)
+    caption_box_h = int(video_h * 0.20)
 
     text_kwargs = dict(
         text=caption_text,
@@ -195,9 +207,9 @@ def _build_reels_caption_clip(text: str, start_time: float, end_time: float, vid
         duration=duration,
     )
 
-    # Clean high-contrast documentary typography: crisp dark drop shadow + bold white text with sharp dark outline
+    # Clean high-contrast documentary typography: crisp dark drop shadow + bold speaker-colored text with sharp dark outline
     shadow = TextClip(**text_kwargs, color="black", stroke_color="black", stroke_width=6).with_opacity(0.40).with_position((3, 3))
-    main = TextClip(**text_kwargs, color="#ffffff", stroke_color="#0b1020", stroke_width=4)
+    main = TextClip(**text_kwargs, color=color or "#ffffff", stroke_color="#0b1020", stroke_width=4)
 
     def _bump_scale(t: float) -> float:
         pop_duration = 0.12
@@ -220,8 +232,8 @@ def _build_reels_caption_clip(text: str, start_time: float, end_time: float, vid
         bg_color=None,
     ).with_effects([vfx.Resize(_bump_scale)])
 
-    # Position in the lower-middle safe zone (above native social captions and controls)
-    target_center_y = int(video_h * 0.65)
+    # Position in the lower safe zone over chest/table (never covering faces/mouths or Instagram's bottom UI)
+    target_center_y = int(video_h * 0.75)
     caption_y = max(0, target_center_y - (animated_caption.h // 2))
 
     full_frame_caption = CompositeVideoClip(
@@ -263,13 +275,69 @@ def _build_hook_title_clip(title: str, highlight: str | None, video_w: int, vide
     return clip.with_effects([vfx.CrossFadeOut(0.35)])
 
 
+def build_transition_overlays(
+    clips: list, style: str | None = None, duration: float | None = None
+) -> list:
+    """Build seamless optical transition overlays between clips with zero audio drift.
+
+    - 'dissolve': optical cross-dissolve overlay where the outgoing scene smoothly blends into
+      the incoming scene without black dips, preserving exact audio and subtitle synchronization.
+    - 'film_flash': archival 16mm warm shutter light leak flash across scene cuts.
+    - 'none': straight cuts without transition overlays.
+    """
+    style = settings.TRANSITION_STYLE if style is None else style
+    duration = settings.TRANSITION_DURATION if duration is None else duration
+
+    if style in ("none", "", None) or duration <= 0 or len(clips) <= 1:
+        return []
+
+    overlays = []
+    cut_time = 0.0
+    for i in range(len(clips) - 1):
+        c = clips[i]
+        c_dur = getattr(c, "duration", 0.0) or 0.0
+        cut_time += c_dur
+        eff_dur = min(duration, c_dur / 2.0 if c_dur > 0 else duration)
+
+        if style == "dissolve":
+            try:
+                frame_t = max(0.0, c_dur - 0.04)
+                last_frame = c.get_frame(frame_t)
+                overlay = (
+                    ImageClip(last_frame)
+                    .with_duration(eff_dur)
+                    .with_start(cut_time)
+                    .with_effects([vfx.CrossFadeOut(eff_dur)])
+                )
+                overlays.append(overlay)
+            except Exception as exc:
+                logger.warning("Could not build dissolve overlay at cut %d: %s", i, exc)
+        elif style == "film_flash":
+            try:
+                half = eff_dur / 2.0
+                start_t = max(0.0, cut_time - half)
+                flash_w, flash_h = getattr(c, "w", 720), getattr(c, "h", 1280)
+                flash = (
+                    ColorClip(size=(flash_w, flash_h), color=(255, 240, 220), duration=eff_dur)
+                    .with_start(start_t)
+                    .with_opacity(0.85)
+                    .with_effects([vfx.CrossFadeIn(half), vfx.CrossFadeOut(half)])
+                )
+                overlays.append(flash)
+            except Exception as exc:
+                logger.warning("Could not build film flash overlay at cut %d: %s", i, exc)
+
+    return overlays
+
+
 def apply_cinematic_transitions(
     clips: list, style: str | None = None, duration: float | None = None
 ) -> list:
-    """Apply smooth transitions between consecutive scene clips.
+    """Apply transitions between consecutive scene clips.
 
-    'dissolve' (or 'dip_to_black') applies a soft fade-out and fade-in at scene boundaries,
-    eliminating jarring jump cuts while preserving exact clip timing and audio synchronization.
+    For 'dip_to_black', applies soft fade-out and fade-in directly to clip ends.
+    For optical overlays like 'dissolve' and 'film_flash', clips are kept intact so that
+    `build_transition_overlays` can generate zero-drift non-black transitions during merge.
     """
     style = settings.TRANSITION_STYLE if style is None else style
     duration = settings.TRANSITION_DURATION if duration is None else duration
@@ -277,18 +345,140 @@ def apply_cinematic_transitions(
     if style in ("none", "", None) or duration <= 0 or len(clips) <= 1:
         return clips
 
-    result = []
-    n = len(clips)
-    for i, clip in enumerate(clips):
-        effects = []
-        clip_dur = getattr(clip, "duration", None)
-        eff_dur = min(duration, clip_dur / 2.5) if clip_dur else duration
-        if i > 0 and style in ("dissolve", "dip_to_black"):
-            effects.append(vfx.FadeIn(eff_dur))
-        if i < n - 1 and style in ("dissolve", "dip_to_black"):
-            effects.append(vfx.FadeOut(eff_dur))
-        result.append(clip.with_effects(effects) if effects else clip)
-    return result
+    if style == "dip_to_black":
+        result = []
+        n = len(clips)
+        for i, clip in enumerate(clips):
+            effects = []
+            clip_dur = getattr(clip, "duration", None)
+            eff_dur = min(duration, clip_dur / 2.5) if clip_dur else duration
+            if i > 0:
+                effects.append(vfx.FadeIn(eff_dur))
+            if i < n - 1:
+                effects.append(vfx.FadeOut(eff_dur))
+            result.append(clip.with_effects(effects) if effects else clip)
+        return result
+
+    return clips
+
+
+def _crossfade_loop(arr: np.ndarray, total_samples: int, fade_samples: int) -> np.ndarray:
+    """Repeat `arr` cleanly with smooth boundary crossfades to reach `total_samples`."""
+    if total_samples <= 0:
+        return np.zeros((0, 2), dtype=np.float64)
+    if len(arr) >= total_samples:
+        return arr[:total_samples].copy()
+
+    n = len(arr)
+    fade = min(fade_samples, n // 4)
+    if fade < 8:
+        reps = int(math.ceil(total_samples / n))
+        return np.tile(arr, (reps, 1))[:total_samples]
+
+    step = n - fade
+    reps = int(math.ceil((total_samples - fade) / step))
+    out = np.zeros((reps * step + fade, arr.shape[1]), dtype=np.float64)
+    fade_out = np.linspace(1.0, 0.0, fade)[:, None]
+    fade_in = 1.0 - fade_out
+
+    for idx in range(reps):
+        start = idx * step
+        chunk = arr.copy()
+        if idx > 0:
+            chunk[:fade] *= fade_in
+        if idx < reps - 1:
+            chunk[-fade:] *= fade_out
+        out[start:start + n] += chunk
+    return out[:total_samples]
+
+
+def _apply_voice_pocket_eq(arr: np.ndarray, fps: int) -> np.ndarray:
+    """Trim sub-45 Hz rumble and gently carve a ~2.4 kHz presence pocket so voice stays crisp."""
+    if len(arr) < 64:
+        return arr
+    nyquist = fps / 2.0
+    hp_sos = signal.butter(2, min(45.0 / nyquist, 0.9), btype="highpass", output="sos")
+    filtered = signal.sosfilt(hp_sos, arr, axis=0)
+
+    # RBJ peaking EQ biquad: -5.0 dB at 2400 Hz, Q = 1.0
+    f0, db_gain, q = 2400.0, -5.0, 1.0
+    if f0 < nyquist * 0.95:
+        a_amp = 10 ** (db_gain / 40.0)
+        w0 = 2.0 * math.pi * f0 / fps
+        alpha = math.sin(w0) / (2.0 * q)
+        b0 = 1.0 + alpha * a_amp
+        b1 = -2.0 * math.cos(w0)
+        b2 = 1.0 - alpha * a_amp
+        a0 = 1.0 + alpha / a_amp
+        a1 = -2.0 * math.cos(w0)
+        a2 = 1.0 - alpha / a_amp
+        sos_peak = np.array([[b0 / a0, b1 / a0, b2 / a0, 1.0, a1 / a0, a2 / a0]], dtype=np.float64)
+        filtered = signal.sosfilt(sos_peak, filtered, axis=0)
+    return filtered
+
+
+def _compute_ducking_envelope(voice_arr: np.ndarray, fps: int) -> tuple[np.ndarray, float]:
+    """Return a smoothed per-sample ducking gain curve and active voice RMS level."""
+    mono = np.mean(voice_arr, axis=1) if voice_arr.ndim == 2 else voice_arr
+    active = np.abs(mono) > 0.01
+    voice_rms = float(np.sqrt(np.mean(mono[active] ** 2))) if np.any(active) else float(np.sqrt(np.mean(mono ** 2)))
+    if voice_rms <= 1e-6:
+        return np.ones(len(mono), dtype=np.float64), 0.0
+
+    rms_win = max(1, int(0.15 * fps))
+    short_rms = np.sqrt(np.maximum(0.0, ndimage.uniform_filter1d(mono ** 2, size=rms_win, mode="nearest")))
+    speaking = (short_rms > voice_rms * 0.25).astype(np.float64)
+    raw_gain = 1.30 - 0.55 * speaking  # 0.75 under active speech, 1.30 during pauses
+    smooth_win = max(1, int(0.18 * fps))
+    return ndimage.uniform_filter1d(raw_gain, size=smooth_win, mode="nearest"), voice_rms
+
+
+def _mix_background_music(
+    bgm_path: str, duration: float, voice_clip=None, fps: int = 44100
+) -> AudioArrayClip:
+    """Prepare BGM with seamless looping, voice-pocket EQ, RMS normalization, and sidechain ducking."""
+    src = AudioFileClip(bgm_path)
+    try:
+        raw_bgm = src.to_soundarray(fps=fps).astype(np.float64)
+    finally:
+        src.close()
+
+    if raw_bgm.ndim == 1:
+        raw_bgm = np.stack([raw_bgm, raw_bgm], axis=1)
+    elif raw_bgm.shape[1] == 1:
+        raw_bgm = np.repeat(raw_bgm, 2, axis=1)
+    elif raw_bgm.shape[1] > 2:
+        raw_bgm = raw_bgm[:, :2]
+
+    total_samples = max(1, int(round(duration * fps)))
+    bgm = _crossfade_loop(raw_bgm, total_samples, int(0.5 * fps))
+    bgm = _apply_voice_pocket_eq(bgm, fps)
+    bgm_rms = float(np.sqrt(np.mean(bgm ** 2)))
+
+    if voice_clip is not None:
+        raw_voice = voice_clip.to_soundarray(fps=fps).astype(np.float64)
+        if len(raw_voice) < total_samples:
+            pad_shape = (total_samples - len(raw_voice),) + raw_voice.shape[1:]
+            raw_voice = np.concatenate([raw_voice, np.zeros(pad_shape, dtype=np.float64)], axis=0)
+        else:
+            raw_voice = raw_voice[:total_samples]
+        duck_env, voice_rms = _compute_ducking_envelope(raw_voice, fps)
+        if voice_rms > 1e-6 and bgm_rms > 1e-6:
+            base_gain = min(3.0, max(0.01, (voice_rms * settings.BACKGROUND_MUSIC_TARGET_RATIO) / bgm_rms))
+            bgm *= (base_gain * duck_env)[:, None]
+        else:
+            bgm *= settings.BACKGROUND_MUSIC_VOLUME
+    else:
+        bgm *= settings.BACKGROUND_MUSIC_VOLUME
+
+    fade_in_samples = min(total_samples // 3, int(min(1.0, duration * 0.2) * fps))
+    if fade_in_samples > 1:
+        bgm[:fade_in_samples] *= np.linspace(0.0, 1.0, fade_in_samples)[:, None]
+    fade_out_samples = min(total_samples // 2, int(min(2.0, duration * 0.25) * fps))
+    if fade_out_samples > 1:
+        bgm[-fade_out_samples:] *= np.linspace(1.0, 0.0, fade_out_samples)[:, None]
+
+    return AudioArrayClip(np.ascontiguousarray(np.clip(bgm, -1.0, 1.0), dtype=np.float64), fps=fps)
 
 
 def merge_video_clips(
@@ -303,6 +493,7 @@ def merge_video_clips(
     show_hook_title: bool | None = None,
     transition_style: str | None = None,
     transition_duration: float | None = None,
+    fps: int | None = None,
 ) -> str | None:
     if clip_filenames:
         videos = [v for v in clip_filenames if v.lower().endswith(".mp4")]
@@ -335,6 +526,7 @@ def merge_video_clips(
 
     video_clips = apply_cinematic_transitions(video_clips, style=transition_style, duration=transition_duration)
     final_clip = concatenate_videoclips(video_clips)
+    transition_overlays = build_transition_overlays(video_clips, style=transition_style, duration=transition_duration)
     voice_clip = None
     bgm_clip = None
 
@@ -342,13 +534,20 @@ def merge_video_clips(
         voice_clip = AudioFileClip(voice_over)
         final_clip = final_clip.with_audio(voice_clip)
 
-    overlays = []
+    overlays = [*transition_overlays]
     if subtitles:
         subtitle_items = file_to_subtitles(subtitles) if isinstance(subtitles, (str, os.PathLike)) else subtitles
-        overlays = [
-            _build_reels_caption_clip(nepali_punctuation(text), start, end, final_clip.w, final_clip.h)
-            for (start, end), text in subtitle_items
-        ]
+        for item in subtitle_items:
+            if len(item) >= 3:
+                (start, end), text, color = item[0], item[1], item[2]
+            else:
+                (start, end), text = item[0], item[1]
+                color = "#ffffff"
+            overlays.append(
+                _build_reels_caption_clip(
+                    nepali_punctuation(text), start, end, final_clip.w, final_clip.h, color=color
+                )
+            )
     should_show_hook = settings.SHOW_HOOK_TITLE if show_hook_title is None else show_hook_title
     if hook_title and hook_title.get("title") and should_show_hook:
         overlays.append(_build_hook_title_clip(hook_title["title"], hook_title.get("highlight"), final_clip.w, final_clip.h))
@@ -358,21 +557,192 @@ def merge_video_clips(
         final_clip = CompositeVideoClip([final_clip, *overlays])
 
     if background_music:
-        bgm_clip = AudioFileClip(background_music).with_effects(
-            [afx.AudioLoop(duration=final_clip.duration), afx.MultiplyVolume(settings.BACKGROUND_MUSIC_VOLUME),
-             afx.AudioFadeOut(1.0)]
+        bgm_clip = _mix_background_music(
+            background_music, final_clip.duration, voice_clip=voice_clip or final_clip.audio
         )
         tracks = [final_clip.audio, bgm_clip] if final_clip.audio else [bgm_clip]
         final_clip = final_clip.with_audio(CompositeAudioClip(tracks))
 
-    final_clip.write_videofile(output_path, codec="libx264", audio_codec="aac", fps=24)
+    src_fps = getattr(video_clips[0], "fps", None)
+    detected_fps = int(round(src_fps)) if isinstance(src_fps, (int, float)) and 24 <= src_fps <= 60 else 24
+    target_fps = int(fps) if fps else detected_fps
+    final_clip.write_videofile(output_path, codec="libx264", audio_codec="aac", fps=target_fps)
 
     final_clip.close()
     for clip in video_clips:
         clip.close()
+    for clip in transition_overlays:
+        try:
+            clip.close()
+        except Exception:
+            pass
     if voice_clip:
         voice_clip.close()
     if bgm_clip:
         bgm_clip.close()
 
     return output_path
+
+
+def _parse_fps(rate_str: str | None) -> float:
+    if not rate_str or rate_str == "0/0":
+        return 30.0
+    if "/" in rate_str:
+        num_s, den_s = rate_str.split("/", 1)
+        try:
+            den = float(den_s)
+            return float(num_s) / den if den > 0 else 30.0
+        except ValueError:
+            return 30.0
+    try:
+        val = float(rate_str)
+        return val if val > 0 else 30.0
+    except ValueError:
+        return 30.0
+
+
+def prepend_cover_frame(
+    video_path: str | Path,
+    cover_path: str | Path,
+    output_path: str | Path,
+    duration_seconds: float = 0.15,
+) -> str:
+    """Prepend `cover_path` at t=0 of `video_path` so Reels default thumbnails show the cover."""
+    src_video = Path(video_path)
+    src_cover = Path(cover_path)
+    dst_video = Path(output_path)
+    if not src_video.is_file():
+        raise FileNotFoundError(f"Video file not found: {src_video}")
+    if not src_cover.is_file():
+        raise FileNotFoundError(f"Cover file not found: {src_cover}")
+    if duration_seconds <= 0:
+        raise ValueError("duration_seconds must be positive")
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate,sample_rate,channels",
+            "-of",
+            "json",
+            str(src_video),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {src_video}: {probe.stderr.strip()}")
+
+    streams = json.loads(probe.stdout or "{}").get("streams", [])
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not v_stream:
+        raise RuntimeError(f"No video stream found in {src_video}")
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    width = int(v_stream.get("width") or 720)
+    height = int(v_stream.get("height") or 1280)
+    fps = _parse_fps(v_stream.get("r_frame_rate"))
+    fps_expr = v_stream.get("r_frame_rate") if v_stream.get("r_frame_rate") not in (None, "0/0") else f"{fps:.3f}"
+
+    dst_video.parent.mkdir(parents=True, exist_ok=True)
+    v_norm = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_expr},format=yuv420p,"
+        "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+    )
+    dur_arg = f"{duration_seconds:.3f}"
+    color_flags = [
+        "-pix_fmt", "yuv420p",
+        "-color_range", "tv",
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+    ]
+
+    if a_stream:
+        sample_rate = int(a_stream.get("sample_rate") or 44100)
+        channels = int(a_stream.get("channels") or 2)
+        ch_layout = "mono" if channels == 1 else "stereo"
+        filter_complex = (
+            f"[0:v]{v_norm}[v0];"
+            f"[2:v]{v_norm}[v1];"
+            f"[v0][1:a][v1][2:a]concat=n=2:v=1:a=1[v][a]"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loop",
+            "1",
+            "-t",
+            dur_arg,
+            "-i",
+            str(src_cover),
+            "-f",
+            "lavfi",
+            "-t",
+            dur_arg,
+            "-i",
+            f"anullsrc=channel_layout={ch_layout}:sample_rate={sample_rate}",
+            "-i",
+            str(src_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "24",
+            *color_flags,
+            "-c:a",
+            "aac",
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            str(channels),
+            "-b:a",
+            "96k",
+            "-movflags",
+            "+faststart",
+            str(dst_video),
+        ]
+    else:
+        filter_complex = f"[0:v]{v_norm}[v0];[1:v]{v_norm}[v1];[v0][v1]concat=n=2:v=1:a=0[v]"
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loop",
+            "1",
+            "-t",
+            dur_arg,
+            "-i",
+            str(src_cover),
+            "-i",
+            str(src_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "24",
+            *color_flags,
+            "-movflags",
+            "+faststart",
+            str(dst_video),
+        ]
+
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not dst_video.is_file() or dst_video.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg prepend_cover_frame failed: {res.stderr[-600:]}")
+    return str(dst_video)
