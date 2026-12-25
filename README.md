@@ -10,14 +10,17 @@
   <a href="https://instagram.com/aitihasik_katha">Instagram</a> ·
   <a href="#demo">Demo</a> ·
   <a href="#quick-start">Quick start</a> ·
-  <a href="#usage">Usage</a>
+  <a href="#usage">Usage</a> ·
+  <a href="#cli-commands">CLI Commands</a>
 </p>
 
 # Aitihasik Katha: AI History Video Generator for Nepal
 
-**Aitihasik Katha** (ऐतिहासिक कथा, "historical story") is an open-source Python app that turns the history of Nepal into short vertical videos for **Instagram Reels, YouTube Shorts and TikTok**.
+**Aitihasik Katha** (ऐतिहासिक कथा, "historical story") is an open-source Python app that turns the history of Nepal into short vertical videos for **Instagram Reels, YouTube Shorts, and TikTok**.
 
-Give it a topic, or let it pick one. It researches the history, writes a gripping script in Nepali, creates the scenes and characters, adds a voice-over with subtitles, and can post the finished reel to Instagram.
+Give it a topic, or let it pick one. It researches the history, writes a gripping script in Nepali (or English/Hindi), generates consistent characters and scenes (2D/AI stills, AI video, or a local HTML/Three.js 3D studio), synthesizes voice-over with synced captions and AI background music, and publishes the finished reel to Instagram.
+
+> **Project status:** This release wraps up the **deterministic pipeline mode** of `aitihasik-katha` with all multi-style, 3D studio, Awaj TTS, direct-bytes Instagram upload, and viral storytelling features consolidated. Future production experiments will continue separately in full agentic mode.
 
 ## Demo
 
@@ -27,36 +30,43 @@ See more on Instagram: [@aitihasik_katha](https://instagram.com/aitihasik_katha)
 
 ## Features
 
-- **Research from two sources**: a local archive of Nepali history books and live web search.
-- **Plain, spoken Nepali**: written the way people talk, mixed with everyday English words, with no bookish language. Captions end sentences with the purna biram (।).
-- **Scripts made to be watched**: a planner picks the shortest length that tells the topic well (30 to 90 seconds), then the script gets a specific hook, fresh hooks along the way and an ending that loops back to the start.
-- **Checked before it's made**: every script is reviewed against your topic and the research, and rewritten if it drifts, is too long or has weak hooks or unsupported claims.
-- **Covers that get tapped**: a cover image with a bold hook title, also shown over the first seconds of the video.
-- **Real photos and footage first**: the planner marks scenes about real places, objects and people, and the app finds freely licensed photos and footage on Wikimedia Commons, picks the one that really shows it, and credits the photographer. Everything it finds is kept in a library (`data/media_library/`) and reused by later videos.
-- **A documentary look**: dark, cinematic 2K frames for reenacted scenes, one film grade over every shot, and a camera move on every photo.
-- **Consistent characters**: the same person looks the same in every scene. Real historical figures use their actual portraits when a free one exists.
-- **Three video styles**: images only, mixed, or full video.
-- **Choose your video model**: Google Veo or Gemini Omni, switched from settings.
-- **Nepali voice-over** with word-by-word subtitles.
-- **Review, then post**: a run stops with the video, cover and caption ready, and you post it when you're happy. Failed runs are easy to retry.
+- **Live web & historical research**: multi-angle research with Google Search grounding and date/claim verification.
+- **Plain, spoken Nepali + multilingual support (`ne`, `en`, `hi`)**: conversational delivery with automatic abbreviation expansion (e.g. `वि.सं.` → `विक्रम संवत्`) for natural TTS pronunciation and Devanagari purna biram (`।`) punctuation in captions.
+- **Three storytelling formats (`--format`)**:
+  - `narrative`: single narrator documentary/explainer.
+  - `banter`: two friends reacting and discussing the story in multi-voice dialogue.
+  - `dialogue`: in-scene historical characters speaking to each other.
+- **Viral storytelling & evaluator guardrail**: plans optimal 30–90s pacing, scores hooks/retention, and rewrites scripts that drift, have weak hooks, or contain unverified claims.
+- **10 visual art styles (`--style`)**: `realistic`, `animated`, `disney`, `anime`, `dark_fantasy`, `oil_painting`, `graphic_novel`, `claymation`, `vintage_documentary`, and `3d_explainer`.
+- **Four rendering modes (`--mode`)**:
+  - `image`: generated stills with smooth camera moves.
+  - `mixed`: AI video for action/hook scenes and stills for the rest.
+  - `video`: every scene animated via Google Veo / Gemini Omni.
+  - `3d`: local HTML/Three.js 3D diorama studio (30fps, collision-verified scenes, Vision QA) with zero video-generation API cost.
+- **Real media & historical portraits**: finds freely licensed Wikimedia Commons photos/footage (cached in `data/media_library/`) and real Wikipedia portraits when available.
+- **Flexible TTS providers (`--tts-provider`)**:
+  - `awaj` (default): custom cloned Nepali voice via Awaj TTS.
+  - `google`: Google Cloud Text-to-Speech fallback.
+- **AI & custom background music (`--music`)**: generates mood-matched instrumental tracks via Google Lyria (`USE_AI_MUSIC=true`), or accepts a local audio file, custom style prompt, or `none` — mixed with broadcast EQ and speech ducking.
+- **Optical transitions & optional captions**: `dissolve`, `film_flash`, `dip_to_black`, or `none`, plus `--captions` / `--no-captions` toggle.
+- **Direct-bytes Instagram Reels publishing (`--upload-mode`)**: uploads local video bytes directly to Meta's resumable `rupload` endpoint (`resumable`, no GCS bucket required) or via Google Cloud Storage (`gcs`).
+- **Review-before-publish & resumable runs**: runs stop with `final_video.mp4`, `cover.jpg`, and `caption.txt` ready for inspection; failed or interrupted runs resume cleanly from cached stages.
 
 ## How it works
 
-1. **Research** the topic from the archive and the web.
-2. **Write** a short Nepali script.
-3. **Design** the characters and plan each shot.
-4. **Create** an image for every scene, then animate it (or add a slow camera move).
-5. **Record** the voice-over and time the subtitles.
-6. **Edit** everything into one vertical video.
-7. **Review** the video, cover and caption, then **publish** to Instagram.
-
-Built with Google Gemini, Veo, Nano Banana 2, Google Cloud Text-to-Speech and Speech-to-Text, FAISS and MoviePy.
+1. **Research** the topic from live web search and historical references.
+2. **Write & Review** a short script in the chosen language (`ne`/`en`/`hi`) and format (`narrative`/`banter`/`dialogue`), validated by the viral/fact evaluator.
+3. **Design & Plan** consistent characters, real-media lookups, and scene shots in your chosen visual style.
+4. **Render** each scene via still images, Veo/Omni video clips, or the local Three.js 3D studio.
+5. **Synthesize Audio & Mix** voice-over (Awaj or Google TTS), word-timed captions, and Lyria/local background music with speech ducking.
+6. **Assemble** all clips with optical transitions, film look, and cover art into a vertical 9:16 MP4.
+7. **Review & Publish** to Instagram Reels directly via resumable byte upload (or GCS).
 
 ## Quick start
 
-**You need:** Python 3.10+, FFmpeg, Poppler, Tesseract, a Gemini API key, and a Google Cloud project with Text-to-Speech, Speech-to-Text and Cloud Storage enabled.
+**You need:** Python 3.10+, FFmpeg, Poppler, Tesseract, a Gemini API key, and credentials for either Awaj TTS (default) or Google Cloud TTS/STT.
 
-Install the system tools. On macOS:
+Install system tools on macOS:
 
 ```bash
 brew install ffmpeg poppler tesseract tesseract-lang
@@ -68,7 +78,7 @@ On Ubuntu:
 sudo apt install ffmpeg poppler-utils tesseract-ocr tesseract-ocr-nep
 ```
 
-Then set up the project:
+Set up the project:
 
 ```bash
 git clone https://github.com/thegauravgiri/aitihasik-katha.git
@@ -78,102 +88,171 @@ pip install -r requirements.txt && pip install -e .
 cp .env.example .env
 ```
 
-Then fill in `.env` and run:
+Fill in `.env` and generate your first video:
 
 ```bash
 python -m aitihasik_katha run --topic "Battle of Kirtipur"
 ```
 
-The run stops when the video is ready. Check `runs/<run-id>/output/` (`final_video.mp4`, `cover.jpg`, `caption.txt`), then post it:
+Inspect `runs/<run-id>/output/` (`final_video.mp4`, `cover.jpg`, `caption.txt`), then publish to Instagram:
 
 ```bash
 python -m aitihasik_katha instagram upload --run-id <run-id>
 ```
 
-To post automatically instead, add `--publish` to the run command or set `AUTO_PUBLISH=true`.
+Add `--publish` to `run` (or set `AUTO_PUBLISH=true`) to publish automatically upon completion.
 
-## Configuration
+## CLI Commands
 
-All settings live in `.env` (see `.env.example`). The main ones:
-
-| Setting | What it does |
-|---|---|
-| `GEMINI_API_KEY` | Your Gemini API key |
-| `CHAT_MODEL` | Model for research, scripts and captions |
-| `VIDEO_MODEL` | Video model, e.g. `veo-3.1-lite-generate-preview` or `gemini-omni-1.1-flash` |
-| `IMAGE_MODEL` | Image model for characters and scenes |
-| `CLIP_MODE` | `image`, `mixed` or `video` |
-| `USE_WEB_RESEARCH` | Search the web for more facts (`true`/`false`) |
-| `USE_STORY_REVIEW` | Check each script against the topic and research, and rewrite it if needed (`true`/`false`) |
-| `USE_REAL_MEDIA` | Use real photos and footage from Wikimedia Commons where they exist (`true`/`false`) |
-| `REAL_MEDIA_ALLOW_SHAREALIKE` | Also use CC BY-SA media (`false` by default, because share-alike may extend to your video) |
-| `IMAGE_SIZE` | Resolution of generated frames: `1K`, `2K` or `4K` |
-| `AUTO_PUBLISH` | Post to Instagram as soon as the video is made (`true`/`false`, default `false`) |
-| `USE_HISTORICAL_PORTRAITS` | Use real portraits from Wikipedia (`true`/`false`) |
-| `GOOGLE_APPLICATION_CREDENTIALS` | Path to your Google Cloud service account file |
-| `PROJECT_ID`, `BUCKET` | Your Google Cloud project and storage bucket |
-| `INSTAGRAM_USER_ID`, `INSTAGRAM_PAGE_ACCESS_TOKEN` | Needed to post to Instagram |
-
-## Usage
-
-Make a video on a random topic, on a topic you choose, in a chosen style, or with a different video model:
+### `run` — Generate or resume a video
 
 ```bash
-python -m aitihasik_katha run
-python -m aitihasik_katha run --topic "Unification of Nepal"
-python -m aitihasik_katha run --mode image
-python -m aitihasik_katha run --video-model gemini-omni-1.1-flash
+python -m aitihasik_katha run [OPTIONS]
 ```
 
-### Video styles
-
-| Mode | Looks like | Cost per video* |
+| Flag | Values / Default | Description |
 |---|---|---|
-| `image` | Still images with slow camera moves | about $1.50 |
-| `mixed` | Video for action scenes, images for the rest | about $3 |
-| `video` | Every scene animated | about $5 |
+| `--topic` | `str` (optional) | Seed topic for story research and generation (picks a topic automatically if omitted) |
+| `--run-id` | `str` (optional) | Resume an existing run, reusing already-generated stages |
+| `--mode` | `image`, `mixed`, `video`, `3d` (`CLIP_MODE`) | Scene rendering mode (`3d` uses the local HTML/Three.js 3D studio) |
+| `--format` | `narrative`, `banter`, `dialogue` (`STORY_FORMAT`) | Storytelling format (single narrator, 2-friend banter, or in-scene character dialogue) |
+| `--style` | Any style from `styles` (`VISUAL_STYLE`) | Visual art style (default: `realistic`) |
+| `--language`, `-l` | `ne`, `en`, `hi` (`LANGUAGE`) | Language for narration, captions, and audio (default: `ne`) |
+| `--prompt`, `-p` | `str` (optional) | Extra creative direction, tone, or viral steering instructions |
+| `--music` | path, `none`, or prompt (optional) | Background music override: local audio file, `none` to disable BGM, or custom AI music prompt |
+| `--captions` / `--no-captions` | boolean (`SHOW_CAPTIONS`) | Enable or disable burned-in on-screen captions |
+| `--tts-provider` | `awaj`, `google` (`TTS_PROVIDER`) | Text-to-speech provider (`awaj` cloned Nepali voice or `google` Cloud TTS) |
+| `--video-model` | `str` (`VIDEO_MODEL`) | Override video generation model (e.g. `veo-3.1-lite-generate-preview`, `gemini-omni-1.1-flash`) |
+| `--publish` | flag (`AUTO_PUBLISH`) | Automatically upload to Instagram after rendering finishes |
 
-\*Rough estimate for a 55-second video with Veo 3.1 Lite. Omni and Veo Fast cost more.
+### `styles` — List available visual art styles
 
-### Check, resume and publish runs
+```bash
+python -m aitihasik_katha styles
+```
+
+Prints all 10 built-in visual styles (`realistic`, `animated`, `disney`, `anime`, `dark_fantasy`, `oil_painting`, `graphic_novel`, `claymation`, `vintage_documentary`, `3d_explainer`).
+
+### `list` — List tracked runs and upload status
 
 ```bash
 python -m aitihasik_katha list
-python -m aitihasik_katha run --run-id <run-id>
-python -m aitihasik_katha instagram upload --run-id <run-id>
-python -m aitihasik_katha instagram upload --all
 ```
 
-A resumed run reuses everything it already made, and a published run is never posted twice.
+Displays every tracked run ID, status, visual style, whether `final_video.mp4` is ready, Instagram upload status, and topic.
 
-### Background music
-
-Put royalty-free tracks (`.mp3`, `.wav` or `.m4a`) in `data/music/`. One is picked at random and mixed quietly under the voice-over. Use only music you have the rights to.
-
-### Add history books
+### `instagram upload` — Publish completed runs to Instagram Reels
 
 ```bash
-python -m aitihasik_katha ingest --base-dir data/pdfs
-python -m aitihasik_katha ingest --path data/pdfs/en/book.pdf --language en
+python -m aitihasik_katha instagram upload --run-id <run-id>
+python -m aitihasik_katha instagram upload --all
+python -m aitihasik_katha instagram upload --run-id <run-id> --upload-mode resumable
+python -m aitihasik_katha instagram upload --run-id <run-id> --upload-mode gcs
 ```
 
-The story search reads from `data/embeddings/nepali-history.json` and `data/embeddings/history.json`, so these files must exist before you run the app.
+- `--run-id <id>` and `--all` are mutually exclusive (one is required).
+- `--upload-mode` selects `resumable` (direct byte upload to Meta, no GCS bucket needed; default) or `gcs` (uploads via Google Cloud Storage bucket).
+- Already-published runs are never uploaded twice.
+
+### Helper scripts
+
+```bash
+python scripts/instagram_insights.py
+```
+
+Generates an Instagram Reels insights and engagement performance report for the connected account.
+
+## Usage examples
+
+```bash
+# Random topic with default settings
+python -m aitihasik_katha run
+
+# Specific topic in 3D Explainer style (images + camera moves)
+python -m aitihasik_katha run --topic "Unification of Nepal" --mode image --style 3d_explainer
+
+# Local HTML/Three.js 3D studio with dialogue format, no captions, no background music
+python -m aitihasik_katha run --topic "First Car in Nepal" --mode 3d --format dialogue --no-captions --music none
+
+# Two-friend banter in Nepali with custom creative steering
+python -m aitihasik_katha run --topic "Conquest of Mount Everest" --format banter --prompt "fast-paced Gen-Z hook"
+
+# Use Google Cloud TTS instead of Awaj TTS
+python -m aitihasik_katha run --topic "Battle of Nalapani" --tts-provider google
+
+# Resume an interrupted run and publish via direct byte upload
+python -m aitihasik_katha run --run-id <run-id>
+python -m aitihasik_katha instagram upload --run-id <run-id> --upload-mode resumable
+```
+
+### Video modes
+
+| Mode | Looks like | Relative cost* |
+|---|---|---|
+| `3d` | Local HTML/Three.js 3D diorama studio (no video/image model calls) | Lowest (LLM + TTS only) |
+| `image` | Generated still frames with slow camera moves | ~$1.50 |
+| `mixed` | AI video for action/hook scenes, still images for the rest | ~$3 |
+| `video` | Every scene animated by `VIDEO_MODEL` | ~$5 |
+
+\*Rough estimate for a 55-second video with Veo 3.1 Lite. Omni and Veo Fast cost more.
+
+## Configuration
+
+All settings live in `.env` (see `.env.example`):
+
+| Setting | Default / Example | What it does |
+|---|---|---|
+| `GEMINI_API_KEY` | — | Gemini API key |
+| `CHAT_MODEL` | — | Model for research, scripts, review, and captions |
+| `IMAGE_MODEL` | `gemini-3.1-flash-image` | Image model for characters and scenes |
+| `IMAGE_SIZE` | `2K` | Frame resolution: `1K`, `2K`, or `4K` |
+| `VIDEO_MODEL` | `veo-3.1-lite-generate-preview` | Video model (e.g. Veo or `gemini-omni-1.1-flash`) |
+| `VIDEO_FALLBACK_MODEL` | `veo-3.1-lite-generate-preview` | Fallback video model if safety filters block a clip |
+| `TTS_PROVIDER` | `awaj` | TTS engine: `awaj` (cloned Nepali voice) or `google` |
+| `AWAJ_TTS_BASE_URL` | `https://tts.batcave.awaj.ai/tts/generate-from-voice` | Awaj TTS endpoint URL |
+| `AWAJ_TTS_VOICE_ID` | — | Voice UUID for Awaj TTS |
+| `AWAJ_TTS_USER`, `AWAJ_TTS_PASS` | — | Awaj TTS basic-auth credentials (`TTS_USER`/`TTS_PASS` also accepted) |
+| `AWAJ_TTS_NUM_STEP` | `32` | Awaj TTS diffusion inference steps |
+| `CLIP_MODE` | `mixed` | `image`, `mixed`, `video`, or `3d` |
+| `STORY_FORMAT` | `narrative` | `narrative`, `banter`, or `dialogue` |
+| `VISUAL_STYLE` | `realistic` | Visual art style slug (see `styles` command) |
+| `LANGUAGE` | `ne` | Narration and caption language: `ne`, `en`, or `hi` |
+| `SHOW_CAPTIONS` | `true` | Burn word-by-word captions onto video |
+| `SHOW_HOOK_TITLE` | `false` | Show opening hook title card over first seconds |
+| `TRANSITION_STYLE` | `dissolve` | Scene transitions: `dissolve`, `film_flash`, `dip_to_black`, or `none` |
+| `USE_AI_MUSIC`, `MUSIC_MODEL` | `true`, `lyria-3.5` | Generate bespoke instrumental background music via Lyria |
+| `BACKGROUND_MUSIC_DIR` | `data/music` | Folder for local royalty-free `.mp3`/`.wav`/`.m4a` tracks |
+| `USE_WEB_RESEARCH` | `true` | Search the web for historical facts |
+| `USE_STORY_REVIEW` | `true` | Review and rewrite drafts against topic and research |
+| `USE_REAL_MEDIA` | `true` | Use freely licensed Wikimedia Commons media where appropriate |
+| `REAL_MEDIA_ALLOW_SHAREALIKE` | `false` | Allow CC BY-SA media |
+| `USE_HISTORICAL_PORTRAITS` | `true` | Use real Wikipedia portraits as character references |
+| `INSTAGRAM_UPLOAD_MODE` | `resumable` | `resumable` (direct bytes to Meta) or `gcs` (GCS bucket URL) |
+| `INSTAGRAM_USER_ID`, `INSTAGRAM_PAGE_ACCESS_TOKEN` | — | Required for Instagram Reels publishing |
+| `AUTO_PUBLISH` | `false` | Auto-publish immediately after video generation |
+| `PROJECT_ID`, `BUCKET`, `GOOGLE_APPLICATION_CREDENTIALS` | — | Needed only for Google Cloud TTS/STT or `gcs` upload mode |
 
 ## Project structure
 
 ```text
 src/aitihasik_katha/
-├── cli.py          # command line
-├── pipeline.py     # runs every step in order
-├── services/       # research, story, characters, images, video, audio, Instagram
-├── storage/        # history search index and run history
-└── utils/          # shared helpers
+├── cli.py          # command-line interface (run, styles, list, instagram upload)
+├── pipeline.py     # end-to-end deterministic pipeline orchestration
+├── core/           # settings, logging, visual art styles
+├── services/       # research, story, characters, images, 3D studio, video, audio/TTS, music, Instagram
+├── storage/        # run history & media library
+└── utils/          # shared helpers & Nepali text/punctuation utilities
+scripts/            # utility scripts (e.g. instagram_insights.py)
 assets/logo/        # logo files
-tests/              # automated tests
+tests/              # automated unit & integration tests
 ```
 
-Run the tests with `python -m pytest`.
+Run the test suite with:
+
+```bash
+python -m pytest
+```
 
 ## Disclaimer
 
-The videos are made with AI and may contain mistakes. Please check the facts before you publish. This project is for education.
+The videos are made with AI and may contain mistakes. Please verify historical facts before publishing. This project is for educational purposes.
