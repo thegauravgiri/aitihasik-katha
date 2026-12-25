@@ -1,7 +1,31 @@
+import io
+import wave
+
+import pytest
+
+from aitihasik_katha.core.settings import settings
 from aitihasik_katha.services import audio_service
 
 
+def _make_wav_bytes(duration_sec: float = 0.6, sample_rate: int = 24000, pad_sec: float = 0.15) -> bytes:
+    """Build valid 24 kHz mono PCM WAV bytes with leading/trailing silence around a 440Hz tone."""
+    import numpy as np
+
+    pad = np.zeros(int(pad_sec * sample_rate), dtype=np.int16)
+    t = np.arange(int(duration_sec * sample_rate)) / float(sample_rate)
+    tone = (12000.0 * np.sin(2.0 * np.pi * 440.0 * t)).astype(np.int16)
+    pcm = np.concatenate([pad, tone, pad])
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sample_rate)
+        wf.writeframes(pcm.tobytes())
+    return buf.getvalue()
+
+
 def test_generate_audio_expands_abbreviations(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "google")
     captured = {}
 
     def _fake_synthesize(synthesis_input, voice, audio_config):
@@ -22,6 +46,7 @@ def test_generate_audio_expands_abbreviations(monkeypatch, tmp_path):
 
 
 def test_generate_audio_selects_multilingual_voices(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "google")
     voices = []
 
     def _fake_synthesize(synthesis_input, voice, audio_config):
@@ -167,6 +192,7 @@ def test_build_dialogue_subtitles_aligns_via_acoustic_energy_cdf(tmp_path):
 
 
 def test_synthesize_turn_audio_maps_additional_prompt_safely(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "google")
     captured_prompts = []
 
     def _fake_synthesize(synthesis_input, voice, audio_config):
@@ -203,3 +229,132 @@ def test_synthesize_turn_audio_maps_additional_prompt_safely(monkeypatch, tmp_pa
         assert "overall vibe" not in prompt.lower()
         assert "Fast, punchy, high-energy vocal pace." in prompt
     assert len(turn_prompt) < 200
+
+
+def test_split_tts_sentences_splits_devanagari_and_punctuation():
+    sentences = audio_service._split_tts_sentences(
+        "दिन बित्छ। हप्ता बित्छ? वर्ष बित्छ! तर सन् १९५३.५ को कुरा अलग छ।"
+    )
+    assert sentences == [
+        "दिन बित्छ।",
+        "हप्ता बित्छ?",
+        "वर्ष बित्छ!",
+        "तर सन् १९५३.५ को कुरा अलग छ।",
+    ]
+
+    long_line = (
+        "पहिलो कुरा यो हो, दोस्रो कुरा त्यो हो, तेस्रो कुरा झन् रोचक छ, "
+        "चौथो कुरा सुन्दा त छक्क परिन्छ, पाँचौं कुरा इतिहासमा लेखिएको छ।"
+    )
+    chunks = audio_service._split_tts_sentences(long_line, max_clause_chars=75)
+    assert len(chunks) >= 2
+    assert all(len(c) <= 75 for c in chunks)
+
+
+def test_awaj_generate_audio_synthesizes_sentence_by_sentence_cleans_and_stitches(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "awaj")
+    monkeypatch.setattr(settings, "AWAJ_TTS_USER", "u-test")
+    monkeypatch.setattr(settings, "AWAJ_TTS_PASS", "p-test")
+
+    wav_payload = _make_wav_bytes(duration_sec=0.55, pad_sec=0.25)
+    calls = []
+
+    def _fake_post(url, auth=None, data=None, timeout=None):
+        calls.append({"url": url, "auth": auth, "data": data, "timeout": timeout})
+
+        class _Resp:
+            status_code = 200
+            content = wav_payload
+
+        return _Resp()
+
+    monkeypatch.setattr(audio_service.requests, "post", _fake_post)
+
+    out_mp3 = tmp_path / "awaj_story.mp3"
+    result = audio_service.generate_audio(
+        "वि.सं. २०३० को कथा। यो भिडियो हेर्नुहोस्।",
+        str(out_mp3),
+        language="ne",
+    )
+
+    assert result == str(out_mp3)
+    assert out_mp3.exists() and out_mp3.stat().st_size > 1000
+    assert len(calls) == 2
+    assert calls[0]["url"] == "https://tts.batcave.awaj.ai/tts/generate-from-voice/28f1d397-a551-4107-aff9-0ce50454db05"
+    assert calls[0]["auth"] == ("u-test", "p-test")
+    assert calls[0]["data"]["num_step"] == "32"
+    # Abbreviations are expanded BEFORE splitting so dots inside वि.सं. don't split the sentence.
+    assert "विक्रम संवत् २०३०" in calls[0]["data"]["text"]
+    assert calls[1]["data"]["text"] == "यो भिडियो हेर्नुहोस्।"
+
+    # Cleaned clips (~0.55s speech each after trimming 0.25s pads + 0.16s gap -> ~1.3s total)
+    dur = audio_service.get_audio_duration(str(out_mp3)).total_seconds()
+    assert 0.9 < dur < 1.8
+
+
+def test_awaj_tts_requires_credentials_and_retries_invalid_responses(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "awaj")
+    monkeypatch.setattr(settings, "AWAJ_TTS_USER", "")
+    monkeypatch.setattr(settings, "AWAJ_TTS_PASS", "")
+    monkeypatch.setattr(settings, "TTS_USER", "")
+    monkeypatch.setattr(settings, "TTS_PASS", "")
+    monkeypatch.delenv("AWAJ_TTS_USER", raising=False)
+    monkeypatch.delenv("AWAJ_TTS_PASS", raising=False)
+    monkeypatch.delenv("TTS_USER", raising=False)
+    monkeypatch.delenv("TTS_PASS", raising=False)
+
+    with pytest.raises(RuntimeError, match="Missing Awaj TTS credentials"):
+        audio_service.generate_audio("सगरमाथा।", str(tmp_path / "fail.mp3"))
+
+    monkeypatch.setattr(settings, "AWAJ_TTS_USER", "u")
+    monkeypatch.setattr(settings, "AWAJ_TTS_PASS", "p")
+    monkeypatch.setattr(audio_service.time, "sleep", lambda _: None)
+
+    wav_payload = _make_wav_bytes()
+    replies = [
+        (502, b"bad gateway"),
+        (200, b"RIFFtiny"),
+        (200, wav_payload),
+    ]
+
+    def _flaky_post(url, auth=None, data=None, timeout=None):
+        code, body = replies.pop(0)
+
+        class _Resp:
+            status_code = code
+            content = body
+
+        return _Resp()
+
+    monkeypatch.setattr(audio_service.requests, "post", _flaky_post)
+    out = audio_service._synthesize_awaj_sentence("परीक्षण।", tmp_path / "retry.wav", max_attempts=4)
+    assert open(out, "rb").read() == wav_payload
+
+
+def test_awaj_synthesize_turn_audio_uses_awaj_voice_and_supports_uuid_override(monkeypatch, tmp_path):
+    monkeypatch.setattr(settings, "TTS_PROVIDER", "awaj")
+    monkeypatch.setattr(settings, "AWAJ_TTS_USER", "u")
+    monkeypatch.setattr(settings, "AWAJ_TTS_PASS", "p")
+
+    wav_payload = _make_wav_bytes(duration_sec=0.45, pad_sec=0.05)
+    seen_urls = []
+
+    def _fake_post(url, auth=None, data=None, timeout=None):
+        seen_urls.append(url)
+
+        class _Resp:
+            status_code = 200
+            content = wav_payload
+
+        return _Resp()
+
+    monkeypatch.setattr(audio_service.requests, "post", _fake_post)
+
+    audio_service.synthesize_turn_audio("नमस्ते।", str(tmp_path / "t1.mp3"), voice_name="Puck", language="ne")
+    custom_uuid = "11111111-2222-3333-4444-555555555555"
+    audio_service.synthesize_turn_audio("नमस्ते।", str(tmp_path / "t2.mp3"), voice_name=custom_uuid, language="ne")
+
+    assert seen_urls == [
+        "https://tts.batcave.awaj.ai/tts/generate-from-voice/28f1d397-a551-4107-aff9-0ce50454db05",
+        f"https://tts.batcave.awaj.ai/tts/generate-from-voice/{custom_uuid}",
+    ]

@@ -1,6 +1,8 @@
+import json
 import math
 import os
 import re
+import subprocess
 from pathlib import Path
 from typing import Iterable
 
@@ -580,3 +582,167 @@ def merge_video_clips(
         bgm_clip.close()
 
     return output_path
+
+
+def _parse_fps(rate_str: str | None) -> float:
+    if not rate_str or rate_str == "0/0":
+        return 30.0
+    if "/" in rate_str:
+        num_s, den_s = rate_str.split("/", 1)
+        try:
+            den = float(den_s)
+            return float(num_s) / den if den > 0 else 30.0
+        except ValueError:
+            return 30.0
+    try:
+        val = float(rate_str)
+        return val if val > 0 else 30.0
+    except ValueError:
+        return 30.0
+
+
+def prepend_cover_frame(
+    video_path: str | Path,
+    cover_path: str | Path,
+    output_path: str | Path,
+    duration_seconds: float = 0.15,
+) -> str:
+    """Prepend `cover_path` at t=0 of `video_path` so Reels default thumbnails show the cover."""
+    src_video = Path(video_path)
+    src_cover = Path(cover_path)
+    dst_video = Path(output_path)
+    if not src_video.is_file():
+        raise FileNotFoundError(f"Video file not found: {src_video}")
+    if not src_cover.is_file():
+        raise FileNotFoundError(f"Cover file not found: {src_cover}")
+    if duration_seconds <= 0:
+        raise ValueError("duration_seconds must be positive")
+
+    probe = subprocess.run(
+        [
+            "ffprobe",
+            "-v",
+            "error",
+            "-show_entries",
+            "stream=codec_type,width,height,r_frame_rate,sample_rate,channels",
+            "-of",
+            "json",
+            str(src_video),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if probe.returncode != 0:
+        raise RuntimeError(f"ffprobe failed for {src_video}: {probe.stderr.strip()}")
+
+    streams = json.loads(probe.stdout or "{}").get("streams", [])
+    v_stream = next((s for s in streams if s.get("codec_type") == "video"), None)
+    if not v_stream:
+        raise RuntimeError(f"No video stream found in {src_video}")
+    a_stream = next((s for s in streams if s.get("codec_type") == "audio"), None)
+
+    width = int(v_stream.get("width") or 720)
+    height = int(v_stream.get("height") or 1280)
+    fps = _parse_fps(v_stream.get("r_frame_rate"))
+    fps_expr = v_stream.get("r_frame_rate") if v_stream.get("r_frame_rate") not in (None, "0/0") else f"{fps:.3f}"
+
+    dst_video.parent.mkdir(parents=True, exist_ok=True)
+    v_norm = (
+        f"scale={width}:{height}:force_original_aspect_ratio=decrease,"
+        f"pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,setsar=1,fps={fps_expr},format=yuv420p,"
+        "setparams=range=tv:colorspace=bt709:color_primaries=bt709:color_trc=bt709"
+    )
+    dur_arg = f"{duration_seconds:.3f}"
+    color_flags = [
+        "-pix_fmt", "yuv420p",
+        "-color_range", "tv",
+        "-colorspace", "bt709",
+        "-color_primaries", "bt709",
+        "-color_trc", "bt709",
+    ]
+
+    if a_stream:
+        sample_rate = int(a_stream.get("sample_rate") or 44100)
+        channels = int(a_stream.get("channels") or 2)
+        ch_layout = "mono" if channels == 1 else "stereo"
+        filter_complex = (
+            f"[0:v]{v_norm}[v0];"
+            f"[2:v]{v_norm}[v1];"
+            f"[v0][1:a][v1][2:a]concat=n=2:v=1:a=1[v][a]"
+        )
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loop",
+            "1",
+            "-t",
+            dur_arg,
+            "-i",
+            str(src_cover),
+            "-f",
+            "lavfi",
+            "-t",
+            dur_arg,
+            "-i",
+            f"anullsrc=channel_layout={ch_layout}:sample_rate={sample_rate}",
+            "-i",
+            str(src_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-map",
+            "[a]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "24",
+            *color_flags,
+            "-c:a",
+            "aac",
+            "-ar",
+            str(sample_rate),
+            "-ac",
+            str(channels),
+            "-b:a",
+            "96k",
+            "-movflags",
+            "+faststart",
+            str(dst_video),
+        ]
+    else:
+        filter_complex = f"[0:v]{v_norm}[v0];[1:v]{v_norm}[v1];[v0][v1]concat=n=2:v=1:a=0[v]"
+        cmd = [
+            "ffmpeg",
+            "-y",
+            "-loop",
+            "1",
+            "-t",
+            dur_arg,
+            "-i",
+            str(src_cover),
+            "-i",
+            str(src_video),
+            "-filter_complex",
+            filter_complex,
+            "-map",
+            "[v]",
+            "-c:v",
+            "libx264",
+            "-preset",
+            "fast",
+            "-crf",
+            "24",
+            *color_flags,
+            "-movflags",
+            "+faststart",
+            str(dst_video),
+        ]
+
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not dst_video.is_file() or dst_video.stat().st_size == 0:
+        raise RuntimeError(f"ffmpeg prepend_cover_frame failed: {res.stderr[-600:]}")
+    return str(dst_video)

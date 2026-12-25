@@ -416,3 +416,41 @@ def test_build_reels_caption_clip_supports_custom_speaker_color():
         assert int(frame[:, :, 0].sum()) > int(frame[:, :, 2].sum())
     finally:
         caption.close()
+
+
+def test_prepend_cover_frame_places_cover_at_t0_and_preserves_audio(tmp_path):
+    import numpy as np
+    from PIL import Image
+    from moviepy import AudioArrayClip, ColorClip, VideoFileClip
+    from aitihasik_katha.services.video_service import prepend_cover_frame
+
+    src_video = str(tmp_path / "src.mp4")
+    cover_img = str(tmp_path / "cover.jpg")
+    out_video = str(tmp_path / "out.mp4")
+
+    # Blue 360x640 main video with 44.1kHz stereo audio
+    audio_samples = np.zeros((44100, 2), dtype=np.float64)
+    clip = ColorClip(size=(360, 640), color=(20, 40, 220), duration=1.0).with_audio(
+        AudioArrayClip(audio_samples, fps=44100)
+    )
+    clip.write_videofile(src_video, fps=30, codec="libx264", audio_codec="aac", logger=None)
+    clip.close()
+
+    # Solid red 1080x1920 JPEG cover image (different resolution + pixel format)
+    Image.new("RGB", (1080, 1920), (230, 30, 30)).save(cover_img, format="JPEG")
+
+    result = prepend_cover_frame(src_video, cover_img, out_video, duration_seconds=0.15)
+    assert result == out_video
+
+    verified = VideoFileClip(out_video)
+    try:
+        assert tuple(verified.size) == (360, 640)
+        assert verified.audio is not None
+        assert verified.duration == pytest.approx(1.15, abs=0.1)
+        frame0 = verified.get_frame(0.0)
+        later = verified.get_frame(0.6)
+        # Frame 0 is red cover (R >> B); later frame is blue video (B >> R)
+        assert float(frame0[:, :, 0].mean()) > 180 and float(frame0[:, :, 2].mean()) < 80
+        assert float(later[:, :, 2].mean()) > 180 and float(later[:, :, 0].mean()) < 80
+    finally:
+        verified.close()

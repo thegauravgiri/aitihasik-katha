@@ -71,6 +71,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="Burn on-screen captions into the video (use --no-captions to disable; default: SHOW_CAPTIONS)",
     )
     pipeline_cmd.add_argument(
+        "--tts-provider",
+        choices=["awaj", "google"],
+        default=None,
+        help="TTS provider: awaj (LifeMeter Nepali cloned voice) or google (default: TTS_PROVIDER)",
+    )
+    pipeline_cmd.add_argument(
         "--publish",
         action="store_true",
         help="Post to Instagram as soon as the video is made (default: stop for review, then use "
@@ -91,6 +97,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--all",
         action="store_true",
         help="Publish every tracked run with a ready video that hasn't been uploaded yet",
+    )
+    upload_cmd.add_argument(
+        "--upload-mode",
+        choices=["resumable", "gcs"],
+        default=None,
+        help="How to send the video: resumable (direct bytes upload to Meta, no bucket) or gcs "
+        "(default: INSTAGRAM_UPLOAD_MODE)",
     )
 
     return parser
@@ -146,6 +159,8 @@ def main() -> None:
             settings.SHOW_CAPTIONS = args.captions
         if args.video_model:
             settings.VIDEO_MODEL = args.video_model
+        if args.tts_provider:
+            settings.TTS_PROVIDER = args.tts_provider
         if args.publish:
             settings.AUTO_PUBLISH = True
         try:
@@ -174,6 +189,8 @@ def main() -> None:
         return
 
     if args.command == "instagram":
+        if args.upload_mode:
+            settings.INSTAGRAM_UPLOAD_MODE = args.upload_mode
         if args.all:
             published = publish_all_pending()
             print(f"Published {len(published)} run(s): {', '.join(published) or '(none pending)'}")

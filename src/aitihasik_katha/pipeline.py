@@ -37,7 +37,14 @@ from .services.scene_timing import Subtitle, compute_scene_durations, split_into
 from .services.story_service import write_story
 from .services.subtitle_service import align_subtitles_to_script, generate_transcription, get_subtitle
 from .services.thumbnail_service import plan_cover, render_cover
-from .services.video_service import MOTIONS, animate_still, fit_clip_to_duration, merge_video_clips, real_video_clip
+from .services.video_service import (
+    MOTIONS,
+    animate_still,
+    fit_clip_to_duration,
+    merge_video_clips,
+    prepend_cover_frame,
+    real_video_clip,
+)
 from .storage import run_store
 from .utils.gcs import upload_file_to_gcs, upload_folder_to_gcs
 from .utils.nepali import expand_nepali_abbreviations, nepali_punctuation
@@ -565,6 +572,27 @@ def _upload_cover(run_path: str) -> str | None:
         return None
 
 
+def _resolve_thumb_offset_ms(run_path: str) -> int:
+    """Return the midpoint timestamp (ms) of the scene chosen in cover.json, or 0."""
+    out_dir = Path(run_path) / settings.OUTPUT_PATH
+    cover_path = out_dir / "cover.json"
+    timings_path = out_dir / "turn_timings.json"
+    if not cover_path.exists() or not timings_path.exists():
+        return 0
+    try:
+        cover = json.loads(cover_path.read_text(encoding="utf-8"))
+        timings = json.loads(timings_path.read_text(encoding="utf-8"))
+        scene_num = int(cover.get("scene"))
+        if scene_num < 1 or scene_num > len(timings):
+            return 0
+        entry = timings[scene_num - 1]
+        start = float(entry["start"])
+        end = float(entry["end"])
+        return max(0, int(round(((start + end) / 2.0) * 1000)))
+    except (ValueError, TypeError, KeyError, json.JSONDecodeError):
+        return 0
+
+
 def _publish_stage(
     run_path: str,
     story: str,
@@ -573,6 +601,44 @@ def _publish_stage(
     additional_prompt: str | None = None,
 ) -> None:
     caption = _write_caption(run_path, story, language=language, additional_prompt=additional_prompt)
+
+    upload_mode = (settings.INSTAGRAM_UPLOAD_MODE or "resumable").strip().lower()
+    if upload_mode == "resumable" or not settings.BUCKET:
+        video_path = os.path.join(run_path, settings.OUTPUT_PATH, "final_video.mp4")
+        cover_path = os.path.join(run_path, settings.OUTPUT_PATH, "cover.jpg")
+        temp_cover_video: str | None = None
+        upload_video_path = video_path
+        thumb_offset: int | None = _resolve_thumb_offset_ms(run_path)
+
+        if os.path.exists(cover_path):
+            candidate_tmp = os.path.join(run_path, settings.OUTPUT_PATH, ".upload_with_cover.mp4")
+            try:
+                upload_video_path = prepend_cover_frame(video_path, cover_path, candidate_tmp)
+                temp_cover_video = upload_video_path
+                thumb_offset = None
+                logger.info("Baked %s into opening frame of temporary upload video", cover_path)
+            except Exception as exc:  # noqa: BLE001
+                logger.warning(
+                    "Could not bake cover into video (%s); falling back to thumb_offset=%sms",
+                    exc,
+                    thumb_offset,
+                )
+
+        logger.info(
+            "Uploading local video bytes directly to Instagram (resumable, thumb_offset=%s)",
+            thumb_offset,
+        )
+        try:
+            get_instagram_service().upload_media_bytes(
+                upload_video_path, caption=caption, media_type="REELS", thumb_offset=thumb_offset
+            )
+        finally:
+            if temp_cover_video and os.path.exists(temp_cover_video):
+                os.remove(temp_cover_video)
+
+        run_store.upsert_run(run_id, status="published", instagram_uploaded=True)
+        logger.info("Instagram upload complete")
+        return
 
     run_record = run_store.get_run(run_id)
     if run_record and run_record.media_uri:

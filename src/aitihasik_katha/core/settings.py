@@ -18,6 +18,20 @@ class Settings(BaseSettings):
     GEMINI_API_KEY: str = ""
     CHAT_MODEL: str = ""
     AUDIO_MODEL: str = ""
+
+    # --- Text-to-Speech (TTS) ---
+    # "awaj" uses the custom cloned Nepali voice (from LifeMeter); "google" uses Google Cloud TTS.
+    TTS_PROVIDER: str = "awaj"
+    AWAJ_TTS_BASE_URL: str = "https://tts.batcave.awaj.ai/tts/generate-from-voice"
+    AWAJ_TTS_VOICE_ID: str = "28f1d397-a551-4107-aff9-0ce50454db05"
+    AWAJ_TTS_USER: str = ""
+    AWAJ_TTS_PASS: str = ""
+    AWAJ_TTS_NUM_STEP: int = 32
+    AWAJ_TTS_TIMEOUT_SECONDS: int = 180
+    AWAJ_TTS_MAX_WORKERS: int = 2
+    # Fallback aliases matching LifeMeter's .tts_env naming:
+    TTS_USER: str = ""
+    TTS_PASS: str = ""
     # Bespoke instrumental background music generation model (Google Lyria via Interactions API).
     MUSIC_MODEL: str = "lyria-3.5"
     USE_AI_MUSIC: bool = True
@@ -75,6 +89,9 @@ class Settings(BaseSettings):
     INSTAGRAM_ACCESS_TOKEN: str = ""
     INSTAGRAM_PAGE_ACCESS_TOKEN: str = ""
     INSTAGRAM_USER_ID: str = ""
+    # How videos are uploaded to Instagram: "resumable" (send local video bytes directly
+    # to Meta's rupload endpoint — no GCS bucket needed) or "gcs" (upload to GCS bucket first).
+    INSTAGRAM_UPLOAD_MODE: str = "resumable"
 
     # Look of the finished video ---
     # Visual generation style for scenes, frames, and characters:

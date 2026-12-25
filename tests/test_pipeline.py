@@ -24,6 +24,8 @@ def wired_pipeline(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "RUNS_PATH", str(tmp_path))
     monkeypatch.setattr(settings, "CLIP_MODE", "video")
     monkeypatch.setattr(settings, "AUTO_PUBLISH", True)
+    monkeypatch.setattr(settings, "INSTAGRAM_UPLOAD_MODE", "gcs")
+    monkeypatch.setattr(settings, "BUCKET", "test-bucket")
 
     calls = []
 

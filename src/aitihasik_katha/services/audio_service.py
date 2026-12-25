@@ -4,12 +4,16 @@ import random
 import re
 import shutil
 import subprocess
+import tempfile
+import time
+import wave
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
+import requests
 from google.api_core.exceptions import GoogleAPICallError
 from google.cloud import texttospeech
 from moviepy import AudioArrayClip, AudioFileClip
@@ -75,6 +79,275 @@ def _synthesize_speech(
     )
 
 
+_UUID_RE = re.compile(
+    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
+    re.IGNORECASE,
+)
+
+
+def _awaj_credentials() -> tuple[str, str]:
+    """Resolve HTTP Basic Auth credentials for the Awaj TTS service."""
+    user = (
+        settings.AWAJ_TTS_USER
+        or settings.TTS_USER
+        or os.getenv("AWAJ_TTS_USER", "")
+        or os.getenv("TTS_USER", "")
+    ).strip()
+    password = (
+        settings.AWAJ_TTS_PASS
+        or settings.TTS_PASS
+        or os.getenv("AWAJ_TTS_PASS", "")
+        or os.getenv("TTS_PASS", "")
+    ).strip()
+    if not user or not password:
+        raise RuntimeError(
+            "Missing Awaj TTS credentials: set AWAJ_TTS_USER and AWAJ_TTS_PASS "
+            "(or TTS_USER and TTS_PASS) in .env"
+        )
+    return user, password
+
+
+def _split_tts_sentences(text: str, max_clause_chars: int = 180) -> list[str]:
+    """Split text into short single sentences so Awaj TTS never slurs long runs."""
+    cleaned = re.sub(r"\s+", " ", (text or "").replace("\r\n", "\n").strip())
+    if not cleaned:
+        return []
+
+    raw_sentences: list[str] = []
+    for line in (text or "").replace("\r\n", "\n").splitlines():
+        line = re.sub(r"\s+", " ", line).strip()
+        if not line:
+            continue
+        # Split after terminal punctuation (preserving decimals like 4.5).
+        parts = re.split(r"(?<=[।?!]|(?<!\d)\.(?!\d))\s+", line)
+        for p in parts:
+            p = p.strip()
+            if p:
+                raw_sentences.append(p)
+
+    sentences: list[str] = []
+    for sent in raw_sentences:
+        if len(sent) <= max_clause_chars:
+            sentences.append(sent)
+            continue
+        clauses = re.split(r"(?<=[,;—])\s+", sent)
+        buf = ""
+        for clause in clauses:
+            clause = clause.strip()
+            if not clause:
+                continue
+            if not buf:
+                buf = clause
+            elif len(buf) + 1 + len(clause) <= max_clause_chars:
+                buf = f"{buf} {clause}"
+            else:
+                sentences.append(buf)
+                buf = clause
+        if buf:
+            sentences.append(buf)
+    return sentences
+
+
+def _synthesize_awaj_sentence(
+    text: str,
+    output_wav: str | Path,
+    voice_id: str | None = None,
+    max_attempts: int = 4,
+) -> str:
+    """Synthesize a single sentence via Awaj TTS (24 kHz mono WAV) with retry."""
+    user, password = _awaj_credentials()
+    vid = (voice_id or settings.AWAJ_TTS_VOICE_ID).strip()
+    url = f"{settings.AWAJ_TTS_BASE_URL.rstrip('/')}/{vid}"
+    payload = {"text": text, "num_step": str(settings.AWAJ_TTS_NUM_STEP)}
+    out = Path(output_wav)
+    out.parent.mkdir(parents=True, exist_ok=True)
+
+    last_error = "unknown error"
+    for attempt in range(max_attempts):
+        try:
+            response = requests.post(
+                url,
+                auth=(user, password),
+                data=payload,
+                timeout=settings.AWAJ_TTS_TIMEOUT_SECONDS,
+            )
+            content = response.content or b""
+            if response.status_code == 200 and len(content) > 5000 and content[:4] == b"RIFF":
+                out.write_bytes(content)
+                return str(out)
+            last_error = f"HTTP {response.status_code}, bytes={len(content)}"
+        except requests.RequestException as exc:
+            last_error = type(exc).__name__
+
+        if attempt < max_attempts - 1:
+            logger.warning(
+                "Awaj TTS attempt %d/%d failed (%s); retrying in 3s",
+                attempt + 1,
+                max_attempts,
+                last_error,
+            )
+            time.sleep(3)
+
+    raise RuntimeError(f"Awaj TTS failed after {max_attempts} attempts ({last_error})")
+
+
+def _clean_awaj_clip(raw_wav: str | Path, clean_wav: str | Path) -> str:
+    """Trim leading/trailing silence, loudnorm to -16 LUFS, and resample to 48 kHz mono WAV."""
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    raw_p = Path(raw_wav)
+    clean_p = Path(clean_wav)
+    clean_p.parent.mkdir(parents=True, exist_ok=True)
+
+    full_filter = (
+        "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,"
+        "areverse,"
+        "silenceremove=start_periods=1:start_threshold=-45dB:start_silence=0.05,"
+        "areverse,"
+        "loudnorm=I=-16:TP=-1.5:LRA=11"
+    )
+    fallback_filter = "loudnorm=I=-16:TP=-1.5:LRA=11"
+
+    for af in (full_filter, fallback_filter):
+        res = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                str(raw_p),
+                "-af",
+                af,
+                "-ar",
+                "48000",
+                "-ac",
+                "1",
+                "-c:a",
+                "pcm_s16le",
+                str(clean_p),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode == 0 and clean_p.is_file() and clean_p.stat().st_size > 1024:
+            return str(clean_p)
+
+    raise RuntimeError(f"ffmpeg _clean_awaj_clip failed for {raw_p}: {res.stderr.strip()}")
+
+
+def _stitch_wav_clips_to_mp3(
+    wav_paths: list[str],
+    output_mp3: str | Path,
+    gap_seconds: float = 0.16,
+) -> str:
+    """Concatenate 48 kHz mono PCM WAV clips with breathable gaps and encode as MP3."""
+    if not wav_paths:
+        raise ValueError("No cleaned WAV clips to stitch")
+
+    ffmpeg_bin = shutil.which("ffmpeg") or "ffmpeg"
+    out_p = Path(output_mp3)
+    out_p.parent.mkdir(parents=True, exist_ok=True)
+
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp_combined:
+        combined_wav = tmp_combined.name
+
+    try:
+        gap_frames = b""
+        sample_rate = 48000
+        sampwidth = 2
+        nchannels = 1
+        with wave.open(combined_wav, "wb") as out_w:
+            for idx, wp in enumerate(wav_paths):
+                with wave.open(wp, "rb") as in_w:
+                    if idx == 0:
+                        sample_rate = in_w.getframerate()
+                        sampwidth = in_w.getsampwidth()
+                        nchannels = in_w.getnchannels()
+                        out_w.setnchannels(nchannels)
+                        out_w.setsampwidth(sampwidth)
+                        out_w.setframerate(sample_rate)
+                        if gap_seconds > 0:
+                            gap_frames = b"\x00" * (
+                                int(round(gap_seconds * sample_rate)) * sampwidth * nchannels
+                            )
+                    elif gap_frames:
+                        out_w.writeframes(gap_frames)
+                    out_w.writeframes(in_w.readframes(in_w.getnframes()))
+
+        res = subprocess.run(
+            [
+                ffmpeg_bin,
+                "-v",
+                "error",
+                "-y",
+                "-i",
+                combined_wav,
+                "-c:a",
+                "libmp3lame",
+                "-ar",
+                str(sample_rate),
+                "-ac",
+                str(nchannels),
+                "-b:a",
+                "128k",
+                str(out_p),
+            ],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if res.returncode != 0 or not out_p.is_file() or out_p.stat().st_size == 0:
+            raise RuntimeError(f"ffmpeg MP3 encode failed: {res.stderr.strip()}")
+    finally:
+        if os.path.exists(combined_wav):
+            os.remove(combined_wav)
+
+    return str(out_p)
+
+
+def _generate_awaj_audio(
+    text: str,
+    output_path: str,
+    language: str | None = None,
+    voice_id: str | None = None,
+    gap_seconds: float = 0.16,
+) -> str:
+    """Synthesize text sentence-by-sentence via Awaj TTS, trim/normalize, and write MP3."""
+    lang = (language or settings.LANGUAGE or "ne").lower()
+    tts_text = expand_nepali_abbreviations(text) if lang in ("ne", "hi") else text
+    sentences = _split_tts_sentences(tts_text)
+    if not sentences:
+        raise ValueError("Cannot synthesize empty narration text")
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="awaj_tts_") as tmpdir:
+        tmp = Path(tmpdir)
+        jobs = [(idx, sent, str(tmp / f"raw_{idx:03d}.wav")) for idx, sent in enumerate(sentences)]
+        workers = max(1, min(len(jobs), int(settings.AWAJ_TTS_MAX_WORKERS or 2)))
+
+        def _synth(job: tuple[int, str, str]) -> str:
+            _, sent, raw_wav = job
+            return _synthesize_awaj_sentence(sent, raw_wav, voice_id=voice_id)
+
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            raw_paths = list(executor.map(_synth, jobs))
+
+        clean_paths = [
+            _clean_awaj_clip(raw_wav, tmp / f"clean_{idx:03d}.wav")
+            for idx, raw_wav in enumerate(raw_paths)
+        ]
+        _stitch_wav_clips_to_mp3(clean_paths, output_path, gap_seconds=gap_seconds)
+
+    logger.info(
+        "Awaj TTS synthesized %d sentence(s) (voice=%s) -> %s",
+        len(sentences),
+        voice_id or settings.AWAJ_TTS_VOICE_ID,
+        output_path,
+    )
+    return output_path
+
+
 def generate_audio(
     text: str,
     output_path: str,
@@ -82,6 +355,10 @@ def generate_audio(
     additional_prompt: str | None = None,
 ) -> str:
     """Generate an MP3 audio file from plain text narration in the selected language."""
+    provider = (settings.TTS_PROVIDER or "awaj").strip().lower()
+    if provider == "awaj":
+        return _generate_awaj_audio(text, output_path, language=language, gap_seconds=0.16)
+
     settings.require("AUDIO_MODEL")
     voice_prompt = random.choice(VOICE_PROMPTS)
     vibe_hint = _safe_vocal_vibe_hint(additional_prompt)
@@ -383,6 +660,17 @@ def synthesize_turn_audio(
     additional_prompt: str | None = None,
 ) -> str:
     """Generate a single speaker turn MP3 with explicit voice and emotion cue."""
+    provider = (settings.TTS_PROVIDER or "awaj").strip().lower()
+    if provider == "awaj":
+        resolved_voice_id = voice_name if _UUID_RE.match((voice_name or "").strip()) else None
+        return _generate_awaj_audio(
+            text,
+            output_path,
+            language=language,
+            voice_id=resolved_voice_id,
+            gap_seconds=0.12,
+        )
+
     settings.require("AUDIO_MODEL")
     lang = (language or settings.LANGUAGE or "ne").lower()
     tts_text = expand_nepali_abbreviations(text) if lang in ("ne", "hi") else text
@@ -468,7 +756,12 @@ def generate_dialogue_audio(
                 additional_prompt=additional_prompt,
             )
 
-        with ThreadPoolExecutor(max_workers=max(1, min(len(missing_specs), settings.MAX_PARALLEL_SCENES))) as executor:
+        worker_cap = (
+            int(settings.AWAJ_TTS_MAX_WORKERS or 2)
+            if (settings.TTS_PROVIDER or "awaj").strip().lower() == "awaj"
+            else settings.MAX_PARALLEL_SCENES
+        )
+        with ThreadPoolExecutor(max_workers=max(1, min(len(missing_specs), worker_cap))) as executor:
             list(executor.map(_initial_tts, missing_specs))
 
     # Phase 2: Sequential decode, clean, duration-guardrail retries, and save.
